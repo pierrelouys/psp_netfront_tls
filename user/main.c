@@ -21,6 +21,7 @@ int kirk_trng_once(unsigned char *out);
 
 static nftls_mail *g_mail;
 
+#ifndef NFTLS_RELEASE
 static SceUID g_log_lock = -1;
 
 typedef struct { const char *fmt; va_list ap; } log_args;
@@ -59,6 +60,7 @@ void shim_log(const char *fmt, ...)
     va_end(a.ap);
     sceKernelSignalSema(g_log_lock, 1);
 }
+#endif
 
 const char *shim_dir(void)
 {
@@ -114,6 +116,7 @@ long long TimeNowInMilliseconds(void)
     return (long long)(sceKernelGetSystemTimeWide() / 1000ULL) + 1;
 }
 
+#ifndef NFTLS_RELEASE
 /* Step marker: fixed text, no libc formatting, so it works at any stage. */
 void shim_mark(const char *step)
 {
@@ -133,6 +136,8 @@ void shim_mark(const char *step)
     }
 }
 
+#endif
+
 /* newlib's abort() path wants this; crt0 used to provide it */
 void _exit(int status)
 {
@@ -148,8 +153,10 @@ int module_stop(SceSize args, void *argp)
     shim_mark("module_stop");
     shim_exit();
     wolfSSL_Cleanup();
+#ifndef NFTLS_RELEASE
     sceKernelDeleteSema(g_log_lock);
     g_log_lock = -1;
+#endif
     return 0;
 }
 
@@ -164,7 +171,9 @@ int module_start(SceSize args, void *argp)
         return 1;
     }
     shim_mark("module_start");
+#ifndef NFTLS_RELEASE
     g_log_lock = sceKernelCreateSema("nftls_log", 0, 1, 1, NULL);
+#endif
     if (shim_init(g_mail->part) == 0) {
         shim_fill(g_mail->fn);
         sceKernelDcacheWritebackAll();
@@ -172,6 +181,8 @@ int module_start(SceSize args, void *argp)
         shim_mark("ready");
         return 0;               /* stay resident */
     }
+#ifndef NFTLS_RELEASE
     sceKernelDeleteSema(g_log_lock);
+#endif
     return 1;                   /* failed: the patcher unloads us */
 }

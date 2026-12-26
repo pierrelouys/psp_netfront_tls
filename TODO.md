@@ -1,8 +1,13 @@
 # TODO
 
 Scope: TLS for NetFront on the PSP, plus the two small fixes already in
-(libhttp header limit, encrypted-page dialogs). Page speed, out-of-memory pages,
+(libhttp header limit, encrypted-page dialogs, search provider). Page speed, out-of-memory pages,
 gzip and disk cache are set aside.
+
+## 0. Release build and search leftovers
+- `bash build.sh release`: builds, loads, browses, and writes no `nftls.log`.
+- Search: non-English words, `&` and `#`, search again from the history, and a
+  changed `search.txt`.
 
 ## 1. Finish checking the dialog patch on the PSP
 Entering encryption is confirmed (types 3, 5, 9 in the log). Still open:
@@ -25,10 +30,7 @@ void *conn, int *out)`. Set the flag bits at conn +0x2c and call the callback at
 meanings still need reversing. Until then a bad certificate just fails.
 
 ## 4. Before a public release
-- Logging opt-in: write `nftls.log` only if a file named `log` exists in the
-  plugin folder (`klog` in `kernel/main.c`, `shim_log` and `shim_mark` in
-  `user/main.c`). Then remove the TRACE markers and the `U headers` / `U done`
-  measurement lines in `user/shim.c`.
+- Publish binaries from `bash build.sh release` (no log of visited sites).
 - Add the GPLv3 text as `LICENSE`.
 - Delete `ref/`.
 - `kernel/kirk.c`: mcidclan's copyright block still sits over the whole file,

@@ -40,6 +40,29 @@ A refused certificate shows only the browser’s generic SSL error. There is no 
 
 (The photos are of the screen because NetFront doesn’t work with the screenshot plugin.)
 
+## Search engine
+
+The browser’s built-in search points at a Google address that no longer works on the PSP. The plugin sends the XMB search and the browser’s search to the address in `search.txt` instead. As shipped, that is [DuckDuckGo Lite](https://lite.duckduckgo.com/lite/), which works on a PSP-1000.
+
+### Changing the search provider
+
+No rebuild is needed.
+
+1. Connect the PSP or memory stick to a computer and open `seplugins/nftls/search.txt` in a text editor.
+2. Replace the address line. It must hold everything that comes before your search words, because what you type is added at the very end:
+
+   ```
+   https://lite.duckduckgo.com/lite/?q=
+   ```
+
+3. Save it as plain text, then close and reopen the browser.
+
+To find the line for another service, search for a word such as `test` there on a computer and look at the address bar. Put the word last and delete it: `http://frogfind.com/?q=test` becomes `http://frogfind.com/?q=` (this one has not been tried on a PSP). A service that only accepts searches through a form, without the words in the address, won’t work.
+
+Rules: the first line that is not empty and does not start with `#` is used. It must start with `http://` or `https://`, contain no spaces, use plain ASCII and be at most 255 characters. If the file is missing or breaks a rule, the browser keeps its stock search. Before trying a new service, you can type its full address with a word on the end into the PSP’s address bar.
+
+Copying a new build overwrites `search.txt`, so keep a copy of your own line.
+
 ## Encrypted-page dialogs
 
 All of them are answered “Yes”, **including the warnings about leaving encryption**, so check the address before typing anything private. On a PSP-1000 this has been seen working for pages going into encryption (moving, returning and redirecting); the leaving direction uses the same code but has only been run in an emulator. Other dialogs, such as the one asking to re-send form data, are left alone.
@@ -48,7 +71,7 @@ To get the dialogs back, create an empty file named `keepwarn` in `seplugins/nft
 
 ## Install
 
-Build with the PSPDEV toolchain (`./build.sh`, which needs make, and curl or wget to download wolfSSL on the first run), then copy `dist/seplugins/nftls/` to the memory stick (`ms0:/seplugins/nftls/`, or
+Build with the PSPDEV toolchain (`bash build.sh release` for everyday use, or `bash build.sh` for a build that logs; it needs make, and curl or wget to download wolfSSL on the first run), then copy `dist/seplugins/nftls/` to the memory stick (`ms0:/seplugins/nftls/`, or
 `ef0:` on a PSP Go; the plugin uses whatever folder it was loaded from). Enable
 `nftls_kernel.prx` **for VSH only** in your CFW's plugin list, for example
 
@@ -62,7 +85,7 @@ Turn the PSP fully off and on after installing or updating.
 
 ## Troubleshooting
 
-- The log is `ms0:/seplugins/nftls/nftls.log`. Delete it, reproduce the problem once, and attach it to your report with your PSP model and firmware. It lists the sites you visited, so trim it first.
+- A normal `./build.sh` build logs to `ms0:/seplugins/nftls/nftls.log`; `./build.sh release` writes no log at all, so reproduce problems with a normal build. Delete it, reproduce the problem once, and attach it to your report with your PSP model and firmware. It lists the sites you visited, so trim it first.
 - To rule out the patching, create an empty file named `nopatch` in `seplugins/nftls/` and restart the PSP. The TLS module still loads, but nothing in the browser is changed.
 - Suspending with the browser open is untested.
 

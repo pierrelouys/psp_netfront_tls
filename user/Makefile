@@ -8,7 +8,7 @@ LIBS = -lwolfssl -lpspnet_inet -lpsprtc -lm
 
 BUILD_PRX = 1
 PRX_EXPORTS = exports.exp
-CFLAGS = -O2 -G0 -Wall -fno-pic -DWOLFSSL_USER_SETTINGS
+CFLAGS = -O2 -G0 -Wall -fno-pic -DWOLFSSL_USER_SETTINGS $(NFTLS_DEFS)
 ASFLAGS = $(CFLAGS)
 LDFLAGS = -nostartfiles -Wl,-Map,nftls_user.map
 EXTRA_CLEAN = kirk_stub.S nftls_user.map

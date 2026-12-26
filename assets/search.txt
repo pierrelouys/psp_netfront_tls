@@ -1,0 +1,3 @@
+# Search address for the XMB and browser search boxes.
+# The first line that is not a comment is used; what you type is added at its end.
+https://lite.duckduckgo.com/lite/?q=

@@ -72,6 +72,25 @@ NetFront cache (NETFRONT 0x12B8C): it frees the old buffer and allocates a new
 one only if the configured size is not 0, then gives it to
 `sceHttpInitExternalCache`. So a size of 0 (presumably "off") frees that memory.
 
+## Search provider: done
+The user reports it working on the PSP-1000 (2026-12-26); the log shows
+`search provider set` with the default line and DuckDuckGo connections.
+`patch_search` (kernel/main.c, common/search.h) patches
+`htmlviewer_plugin_module`. Both search boxes go through sub_097FC (XMB calls
+it from sub_14F98 with "xmbmenu"; history re-search is sub_099D0). The URL comes
+from 15 pointers (0x1DA3C, stride 0x104) to Google's address at 0x1C04C. They are
+pointed at a 256-byte buffer in partition 2 holding the line from
+`search.txt`; "?q=" (0x1D9D8) is blanked and the two appends of
+`&hl=..&client=..&adsafe=low` (0x996C, 0x9AB0) are nop'ed. All originals are
+checked first. The strlen of "?q=" stored at 0x3F790 has no reader that was found.
+`assets/search.txt` defaults to DuckDuckGo Lite; no file means stock behaviour.
+The user confirmed `https://lite.duckduckgo.com/lite/?q=psp` typed by hand.
+PC test: `tools/searchtest/run.py ref/enc/htmlviewer_plugin.prx` (passes).
+
+Risks: the XMB search may build its URL before the 50 ms poll has patched the
+plugin (fix: module start handler, CFW-specific); whether the query bytes are
+UTF-8 is unverified (`sub_09B04` percent-encodes byte by byte).
+
 ## Other open observation
 In one run wrong.host and self-signed.badssl.com failed with -308 (socket error)
 in about 15 ms, before any certificate check, and every later HTTPS connection
@@ -110,6 +129,11 @@ Cause not established.
 - There is no certificate dialog: libhttp's verify callback and NetFront's SSL
   callback are never called. No session resumption.
 
+## Release build
+`bash build.sh release` defines `NFTLS_RELEASE`: `klog` is empty, `shim_log` and
+`shim_mark` compile away (arguments not evaluated). Same output folder. NOT built
+or run yet. The log writes slow the hooks down, so timing differs; retest.
+
 ## Reading the log
 Delete `nftls.log` before a test: it appends, and it lists visited hosts.
 `K` lines are the kernel plugin, `U` lines the shim.
@@ -125,6 +149,8 @@ Delete `nftls.log` before a test: it appends, and it lists visited hosts.
 | `warnings unchanged: unknown viewer` / `no memory` | dialog patch not applied |
 | `stub not (yet) linked` | stubs are not `j target` (yet) |
 | `patched libhttp stubs` | TLS hooks in place |
+| `search provider set: length` | search patch in place |
+| `search unchanged: ...` | unknown plugin, no or bad `search.txt`, or no memory |
 | `header limit raised` / `unchanged: unknown libhttp` | header patch |
 | `shim load failed X` | 800200D9 = no room in that partition |
 | `start returned 00000000 00000001`, `shim never became ready` | shim refused to start: ABI mismatch or init failure |
@@ -218,6 +244,8 @@ we return 0. `sceSsl_lib_D5ABC603(ctx, 1)` only sets ctx+0xd4; ignored.
 current build.
 
 ## Tools
+- `tools/searchtest/run.py htmlviewer_plugin.prx`: search patch and
+  `search.txt` parser (needs cc).
 - `tools/uitest/run.py htmlviewer_ui.prx`: dialog patch words and routine
   (needs cc and `pip install unicorn`).
 - `tools/prxtool.py`: info / imports / exports / dis / users (`python3 -I`;

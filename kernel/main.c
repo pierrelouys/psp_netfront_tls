@@ -8,6 +8,7 @@
  *    user-mode shim (nftls_user.prx), point the stubs at it and raise
  *    libhttp's response header limit.
  *  - browser UI: answer the encrypted-page dialogs (common/uiwarn.h).
+ *  - viewer plugin: search with the address in search.txt (common/search.h).
  *
  * Polling is deliberate: it needs no CFW-specific API and it does not matter
  * in which order the modules are loaded.
@@ -20,6 +21,7 @@
 #include <string.h>
 #include "nftls_abi.h"
 #include "uiwarn.h"
+#include "search.h"
 
 PSP_MODULE_INFO("nftls_kernel", 0x1006, 1, 0);
 PSP_NO_CREATE_MAIN_THREAD();
@@ -43,6 +45,9 @@ static volatile int g_quit;
 
 static void klog(const char *s, unsigned int a, unsigned int b)
 {
+#ifdef NFTLS_RELEASE                        /* ./build.sh release: no log */
+    (void)s; (void)a; (void)b;
+#else
     char path[160], line[160];
     SceUID fd;
 
@@ -53,6 +58,7 @@ static void klog(const char *s, unsigned int a, unsigned int b)
         sceIoWrite(fd, line, strlen(line));
         sceIoClose(fd);
     }
+#endif
 }
 
 static SceModule *find_module(const char *name)
@@ -305,6 +311,76 @@ static void patch_ui(const SceModule *ui)
     klog("encrypted-page warnings off", (unsigned int)g_cave, text);
 }
 
+/*
+ * Point the search boxes at the address in search.txt (common/search.h). No
+ * file, or "nopatch", leaves the browser as it is. The file is read each time
+ * the browser loads its plugin, so edits need no restart. m == NULL: unloaded.
+ */
+static void patch_search(const SceModule *m)
+{
+    static char *url;
+    static unsigned int gave_up;            /* module we already logged about */
+    static char file[1024], line[SEARCH_MAX];
+    unsigned char *img;
+    char path[160];
+    SceIoStat st;
+    SceUID fd;
+    int bad, n, intr;
+
+    if (m == NULL) {
+        gave_up = 0;
+        return;
+    }
+    img = (unsigned char *)m->text_addr;
+    if (gave_up == m->text_addr || m->segmentsize[0] < SEARCH_MIN_SIZE)
+        return;
+    if (url != NULL && *search_word(img, SEARCH_TAB) == (unsigned int)url)
+        return;                                             /* patched */
+    snprintf(path, sizeof(path), "%snopatch", g_dir);
+    if (sceIoGetstat(path, &st) >= 0)
+        return;
+
+    bad = search_check(img, m->segmentsize[0], m->text_addr);
+    if (bad >= 0) {
+        klog("search unchanged: unknown viewer plugin", bad, m->text_addr);
+        goto give_up;
+    }
+    snprintf(path, sizeof(path), "%ssearch.txt", g_dir);
+    fd = sceIoOpen(path, PSP_O_RDONLY, 0);
+    if (fd < 0) {
+        klog("search unchanged: no search.txt", fd, 0);
+        goto give_up;
+    }
+    n = sceIoRead(fd, file, sizeof(file));
+    sceIoClose(fd);
+    /* a full buffer may have cut the URL short */
+    if (n <= 0 || n >= (int)sizeof(file) || search_parse(file, n, line) < 0) {
+        klog("search unchanged: bad search.txt", n, 0);
+        goto give_up;
+    }
+    if (url == NULL) {          /* user memory: the browser reads it */
+        SceUID blk = sceKernelAllocPartitionMemory(2, "nftls_search", PSP_SMEM_High,
+                                                   SEARCH_MAX, NULL);
+        if (blk < 0) {
+            klog("search unchanged: no memory", blk, 0);
+            goto give_up;
+        }
+        url = (char *)sceKernelGetBlockHeadAddr(blk);
+    }
+    memcpy(url, line, SEARCH_MAX);
+    sceKernelDcacheWritebackInvalidateAll();
+
+    intr = sceKernelCpuSuspendIntr();
+    search_apply(img, (unsigned int)url);
+    sceKernelDcacheWritebackInvalidateAll();
+    sceKernelIcacheClearAll();
+    sceKernelCpuResumeIntr(intr);
+    klog("search provider set", strlen(line), m->text_addr);
+    return;
+give_up:
+    gave_up = m->text_addr;
+}
+
 static void patch(SceModule *http, SceModule *ssl)
 {
     SceLibraryStubTable *t = find_stubs(http, "sceSsl_lib");
@@ -380,6 +456,7 @@ static int patch_thread(SceSize args, void *argp)
         SceModule *ui = find_module("sceHVUI_Module");
         if (ui != NULL)
             patch_ui(ui);
+        patch_search(find_module("htmlviewer_plugin_module"));
         if (http != NULL && ssl != NULL)
             patch(http, ssl);
         else if (http == NULL && g_shim >= 0)
