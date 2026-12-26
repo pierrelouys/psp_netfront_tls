@@ -1,10 +1,10 @@
 # PSP NetFront TLS
 
-TLS 1.3 for the PSP’s built-in Internet Browser (NetFront).
+TLS 1.3 for the PSP’s built-in Internet Browser (NetFront) and RSS Channel.
 
 The stock browser stops at TLS 1.0, so most HTTPS sites refuse to talk to it. This plugin hands the browser’s TLS connections to [wolfSSL](https://www.wolfssl.com/) (TLS 1.2 and 1.3, with SNI). It patches memory only and never writes to flash.
 
-It also lets the XMB’s RSS Channel open HTTPS feeds (new, not yet tried on a PSP).
+It also lets the XMB’s RSS Channel, which never had HTTPS, load feeds and play episodes over it.
 
 It also makes two related changes to the browser:
 
@@ -50,6 +50,8 @@ This works over HTTPS with the plugin: on a PSP-1000 the showcase site’s XPD i
 
 Early, and **tested only on a PSP-1000**. Reports from other models are welcome.
 
+### Browser
+
 | Site | Result |
 | --- | --- |
 | pspdev.github.io | Loads |
@@ -70,6 +72,23 @@ A refused certificate shows only the browser’s generic SSL error. There is no 
 ![A BBC news story on a PSP-1000](docs/img/bbc.jpg)
 
 (The photos are of the screen because NetFront doesn’t work with the screenshot plugin.)
+
+### RSS Channel
+
+HTTPS feeds load and episodes play. This was done with The Joe Rogan Experience and Byzantium & Friends.
+
+![An episode playing in RSS Channel over HTTPS](docs/img/rss.png)
+
+- **Long feeds are slow to open.** Expect about a full minute for the episode list of a show with thousands of episodes, such as Joe Rogan. In one log that feed was 5.6 MB and took 52 seconds.
+- **The list stops at 100 episodes.**
+- Adding a feed from the browser and saving episodes to the memory stick have not been checked.
+
+## Known problems
+
+- **Firmware other than 6.61 may freeze or restart** after using the browser or RSS Channel. The fixes for this match 6.61 only and change nothing elsewhere. They were tested on a PSP-1000 with the Infinity CFW and LME.
+- Occasional freezes during ordinary browser and search use were seen before these fixes. It is not yet known whether the fixes cover all of them.
+- A very large page can run out of memory.
+- Google’s search refuses this browser.
 
 ## Search engine
 
@@ -117,8 +136,8 @@ Turn the PSP fully off and on after installing or updating.
 ## Troubleshooting
 
 - A normal `./build.sh` build logs to `ms0:/seplugins/nftls/nftls.log`; `./build.sh release` writes no log at all, so reproduce problems with a normal build. Delete it, reproduce the problem once, and attach it to your report with your PSP model and firmware. It lists the sites you visited, so trim it first.
-- To rule out the patching, create an empty file named `nopatch` in `seplugins/nftls/` and restart the PSP. The TLS module still loads, but nothing in the browser is changed.
-- Suspending with the browser open is untested.
+- To rule out the patching, create an empty file named `nopatch` in `seplugins/nftls/` and restart the PSP. The TLS module still loads, but the TLS hooks and the browser and RSS Channel patches stay off. The two crash fixes still apply.
+- Suspending with the browser or RSS Channel open is untested.
 
 ## Licences and credits
 

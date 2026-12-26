@@ -2,9 +2,18 @@
 
 State as of 2026-12-26. Open work and how to do it: TODO.md.
 
+## Resume here
+Both crash fixes worked on the PSP-1000 in the traced build
+`psp_netfront_tls_20261226_140132` (log nftls_a51536). This tree has the same
+fixes with the tracing removed; it has not been built or run. First step: build
+it and repeat RSS -> USB, RSS -> search and browser -> search.
+
 ## Working rules (from the user)
-- Community release for all PSP models; the user tests on a PSP-1000. CFW not stated.
-- Browser only is fine. First goal (TLS 1.3 working) is met.
+- Community release for all PSP models; the user tests on a PSP-1000. The test PSP runs 6.61, Infinity + LME.
+- The first goal (TLS 1.3 in the browser) is met; RSS Channel is in scope too.
+- Diagnostics stay out of the release build. No leftovers of failed attempts.
+- To find a fault, add precise logging; do not ship guesses.
+- Do not load the shim into partition 2.
 - English replies. Do not use the memory tool. Compile host tools only, nothing
   for PSP. Use `nproc` (or equivalent) for make.
 - Output zip: `psp_netfront_tls_<timestamp>.zip` containing `psp_netfront_tls/`,
@@ -13,8 +22,8 @@ State as of 2026-12-26. Open work and how to do it: TODO.md.
 
 ## Where things stand
 Working on the PSP-1000: TLS with certificate verification, the header-limit
-patch and the encrypted-page dialog patch. The user confirmed the last one on
-2026-12-26. Kernel/shim ABI is 2.
+patch, the encrypted-page dialog patch, the search provider, RSS Channel over
+HTTPS and the two crash fixes (see "Freezes"). Kernel/shim ABI is 2.
 
 Seen on the PSP-1000:
 - 119 of 119 roots load in about 250-260 ms. TLS 1.2 and 1.3 handshakes work.
@@ -32,9 +41,10 @@ wrong-host, self-signed and untrusted-root certificates; the date error with a
 wrong clock; suspend/resume; XPD installs; POST, proxy, abort/back; other models.
 
 Checked on a PC on this tree (2026-12-26): `tools/check_hooks.py` (22 hooks, 0
-problems), `tools/uitest/run.py` (types 3-10 answered, others unchanged),
-`tools/hosttest/run.sh` (all cases pass), and the 6 `hdr_patch` words against
-ref/enc/LIBHTTP.PRX.
+problems), `tools/searchtest/run.py` (passes), the two `vshstop.h` words against
+ref/enc/VSHMAIN.PRX, and a syntax check of `kernel/main.c`. `tools/uitest` and
+`tools/hosttest` passed on an earlier tree and were not rerun; `tools/bootfixtest`
+needs the boot dump, which is not here.
 
 ## Error 80431066: fixed
 Wikipedia sent 9095 bytes of response headers and x.com 9163 and 8686, over
@@ -64,8 +74,8 @@ wrongly. It is removed. A kernel plugin from that attempt logs
 (the ABI number did not change).
 
 ## Next
-Scope (user's decision): TLS for NetFront, plus the header limit patch and the
-dialog patch. Page speed, memory use of large pages, gzip and disk cache are set
+Scope (user's decision): TLS for NetFront and RSS Channel, plus the header limit,
+dialog and search patches. Page speed, memory use of large pages, gzip and disk cache are set
 aside. Follow TODO.md from section 1.
 
 NetFront cache (NETFRONT 0x12B8C): it frees the old buffer and allocates a new
@@ -91,22 +101,37 @@ Risks: the XMB search may build its URL before the 50 ms poll has patched the
 plugin (fix: module start handler, CFW-specific); whether the query bytes are
 UTF-8 is unverified (`sub_09B04` percent-encodes byte by byte).
 
-## RSS Channel HTTPS: built, not yet run on a PSP
-Symptom: RSS channels showed "this feature does not support SSL communication"
-with the plugin on. Chain, from static analysis: `launcher_plugin` starts only
-the HTTP service (system_plugin +260, stop +264), so `sceHttpsInit` never runs
-and libssl is not loaded; libhttp then fails https with 80431079 (flag at
-libhttp 0x1B804), `file_parser_base` turns that into 80109232, and `rss_browser`
-shows `msgshare_error_sslcomm`. `patch_rss` (kernel/main.c, common/rssssl.h)
-points the launcher's 4 calls at the HTTPS service (+272, +276). The kernel
-plugin then patches libhttp as in the browser.
+## RSS Channel HTTPS: works
+Confirmed by the user on the PSP-1000 (2026-12-26): feeds load and episodes play
+(The Joe Rogan Experience, Byzantium & Friends). A 5.6 MB feed took 52 s; the
+list shows 100 episodes at most. Cause of the old "does not support SSL
+communication": `launcher_plugin` started only the HTTP service (system_plugin
++260, stop +264), so `sceHttpsInit` never ran and libhttp failed https with
+80431079, which `file_parser_base` turns into 80109232. `patch_rss`
+(common/rssssl.h) points the 4 calls at the HTTPS service (+272, +276).
 
-Expected log: `rss https on`, `patched libhttp stubs`, `U up: TLSv1.x`.
-Open: free memory in that context for the shim and roots (a load failure shows
-as `shim load failed`); whether the feed parser copes with what servers send;
-`rss unchanged: unknown launcher` means another firmware.
+## Freezes: two fixes
+1. **USB mode after RSS.** The CFW's boot code at 88F50000 (user memory,
+   unreserved) points loadcore +0x5994 and +0x5970 at its own code (+0x54,
+   +0x1A4). Once that memory was reused, loading a kernel module ran garbage
+   (epc 88F50054, ra loadcore+0x599C). `bootfix()` copies the two functions
+   into the kernel plugin at module_start and repoints the calls
+   (`common/bootfix.h`).
+2. **RSS, then web search.** The shim sits in volatile memory and was still
+   loaded after libhttp had gone; stopping it then crashed (inferred: the
+   memory had been given away). `patch_vsh` hooks vsh_module's HTTP stop at
+   +0x36EBC, between sceHttpEnd and the module unload, and waits there (3 s at
+   most) while the shim is unloaded (`common/vshstop.h`). Browser and RSS.
+
+Log: `boot fix applied`, `early unload hooked`, then on each exit
+`unloading shim`, `U module_stop`, `shim unloaded`. The user does not want the
+shim moved to partition 2.
 
 ## Other open observation
+In log nftls_a51536 one browser host was refused six times with `certificate
+date`, while other hosts connected. Not checked whether its certificate is really
+outside its dates.
+
 In one run wrong.host and self-signed.badssl.com failed with -308 (socket error)
 in about 15 ms, before any certificate check, and every later HTTPS connection
 failed too. Cause unknown: the user's PSP drops Wi-Fi in other apps as well, or
@@ -119,26 +144,32 @@ The 2026-12-26 log has 3 failed handshakes out of 52 and one failed read, all
 Cause not established.
 
 ## Design
-- `kernel/main.c` (kernel plugin, VSH): polls every 50 ms.
+- `kernel/main.c` (kernel plugin, VSH): at module_start runs `bootfix`, then
+  polls every 50 ms.
+  - `vsh_module`: `patch_vsh`, the early shim unload.
+  - `launcher_plugin_module`: `patch_rss`.
+  - `htmlviewer_plugin_module`: `patch_search`.
   - `sceHVUI_Module`: `patch_ui`, see above.
   - `SceHttp_Library` + `sceSsl_Module`: all 22 stubs must be `j <inside libssl>`
     (load order does not matter; NIDs are looked up at run time). Then it loads
     `nftls_user.prx` into libhttp's partition, rewrites the stubs and applies
-    `hdr_patch`. It unloads the shim when libhttp goes away and patches again
-    after each reload. A failed shim load is not retried until a restart.
+    `hdr_patch`. It unloads the shim just before libhttp goes (`patch_vsh`) and
+    patches again after each reload. A failed shim load is not retried until a restart.
+- Never borrow a heap block as a thread stack; use real threads.
 - `kernel/kirk.c`: hardware random numbers, exported to the shim.
 - `user/shim.c`: the 22 functions on wolfSSL 5.9.4. One shared WOLFSSL_CTX holds
   the roots; SSL objects are created and freed under `g_hs_lock` (wolfSSL is
-  SINGLE_THREADED). One 96 KiB handshake thread, so handshakes are serialised,
-  and one 32 KiB I/O thread per connection (16 at most).
+  SINGLE_THREADED). One 48 KiB handshake thread, so handshakes are serialised,
+  and one 16 KiB I/O thread per connection (16 at most).
 - `user/trust.c`: loads `ca_bundle.der` from the plugin folder one certificate
   at a time, and sets the host name check. IP addresses are refused.
 - `user/mem.c`: TLS memory comes from PAF's heap (`user/paf_stubs.S`).
 - Kernel and shim talk through `nftls_mail` (common/nftls_abi.h). Bump
   `NFTLS_ABI` when it changes. The kernel plugin stays loaded from boot, so the
   PSP must be powered fully off after an update.
-- A file named `nopatch` in the plugin folder loads the shim but changes nothing
-  in the browser. `keepwarn` keeps only the dialogs.
+- A file named `nopatch` in the plugin folder loads the shim but turns off the
+  TLS hooks and the header, dialog, search and RSS patches. `bootfix` and
+  `patch_vsh` still apply. `keepwarn` keeps only the dialogs.
 - libhttp reads headers a byte at a time; the shim reads up to 4 KiB and serves
   those reads on the caller's thread.
 - There is no certificate dialog: libhttp's verify callback and NetFront's SSL
@@ -158,6 +189,13 @@ Delete `nftls.log` before a test: it appends, and it lists visited hosts.
 | no log | plugin not loaded |
 | `patcher running 00000002` | current kernel plugin |
 | `patcher running 00000001` | an old kernel plugin is in use |
+| `boot fix applied` | loader calls moved into the plugin |
+| `boot fix not needed` | loader does not call into 88F50000 |
+| `boot fix NOT applied: ...` | code or pointers differ; nothing changed |
+| `early unload hooked` | VSH unload hook in place |
+| `no early unload: ...` | unknown vsh_module, or no memory |
+| `unloading shim`, `shim stopped`, `shim unloaded` | shim removal |
+| `rss https on` / `rss unchanged: unknown launcher` | RSS patch |
 | `encrypted-page warnings off` | dialog patch in place |
 | `netfront encrypted-page warnings off` | outdated kernel plugin |
 | `warning answered: N, T` | N dialogs answered so far, last type T (hex) |
@@ -193,23 +231,16 @@ is the handshake thread's.
   165 ms, maximum 863 ms; `mem free` never below about 530 KB.
 - With verification: first connection 699 ms including the roots;
   pspdev.github.io 206-235 ms (203-226 ms before).
-- An I/O thread used about 1.3 KB of its 32 KiB in an early, short run.
+- An I/O thread has used at most about 1.5 KB (of 16 KiB now).
+- Log nftls_a51536 (48 KiB handshake stack): at least 39956 bytes stayed free;
+  31 handshakes succeeded and 6 were refused (see "Other open observation");
+  1.7-2.6 MB free in the shim's partition (5) at load.
 - Roots: about 83 KB of heap on a 64-bit PC. Not measured on the PSP.
 - Log of 2026-12-26 (two browser sessions, 49 good handshakes): median about
   310 ms, first of a session 700-1600 ms; `mem free` 473-596 KB; handshake stack
   never below 88716 of 96 KiB free.
 - A 2.4 MB Wikipedia article: 1.1 s in recv and 2.0 s in TLS out of a 29 s span,
   then out of memory.
-
-## History: what failed and why
-| Problem | Outcome |
-|---|---|
-| Shim load 800200D9: only ~646 KiB free in partition 2 | size-built wolfSSL, TLS memory moved to PAF's heap |
-| Start failed 80020190 | the default start stack is taken to be 256 KB; options now passed |
-| Freeze and power off while starting | gone after dropping crt0 and enlarging the patch thread stack; which one fixed it is not known |
-| libhttp is at 0x085984A0, below the accepted pointer range | range starts at 0x08400000 |
-| Freeze on pressing start, before Wi-Fi was up | shim moved to libhttp's partition (volatile, ~1.7 MB free), leaving partition 2 alone |
-| Freeze at "hs: switch stack" | never borrow a heap block as a stack; use real threads |
 
 ## Memory, from static analysis
 - PAF (VSH UI library) creates two FPLs in partition 2 (sizes at PAF data
@@ -261,6 +292,9 @@ current build.
 ## Tools
 - `tools/searchtest/run.py htmlviewer_plugin.prx`: search patch and
   `search.txt` parser (needs cc).
+- `tools/bootfixtest/run.py boot_88F50000.bin`: the boot code fix (needs cc).
+  The file is 64 KB of RAM from 0x88F50000 on the test PSP; it is not in this
+  tree.
 - `tools/uitest/run.py htmlviewer_ui.prx`: dialog patch words and routine
   (needs cc and `pip install unicorn`).
 - `tools/prxtool.py`: info / imports / exports / dis / users (`python3 -I`;

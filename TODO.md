@@ -1,14 +1,15 @@
 # TODO
 
-Scope: TLS for NetFront on the PSP, plus the two small fixes already in
+Scope: TLS for NetFront and RSS Channel on the PSP, plus the small patches
 (libhttp header limit, encrypted-page dialogs, search provider). Page speed, out-of-memory pages,
 gzip and disk cache are set aside.
 
-## RSS over HTTPS (first)
-- On the PSP: add an https feed, open it, refresh it, leave and re-enter RSS
-  Channel, then open the browser. Also check an http feed still works.
-- If it fails, send `nftls.log` and the exact message.
-- Adding a feed from the browser and downloading enclosures are unchecked.
+## Freezes (first)
+- Build this tree and repeat the crash cases (HANDOFF.md, "Resume here").
+- Watch for freezes in ordinary browser and search use.
+
+## RSS over HTTPS (works on the PSP-1000)
+- Unchecked: http feeds, adding a feed from the browser, saving episodes.
 
 ## 0. Release build and search leftovers
 - `bash build.sh release`: builds, loads, browses, and writes no `nftls.log`.
@@ -53,8 +54,6 @@ meanings still need reversing. Until then a bad certificate just fails.
   `kernel/main.c` with their libhttp. An unknown module is left unpatched and
   logged.
 - Session resumption.
-- Shrink the I/O thread stack once error paths have been measured (its free
-  space is no longer logged).
 
 ## Done: certificate verification
 How it works, for reference:

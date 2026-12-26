@@ -39,8 +39,8 @@
 #define CONN_HOST   0x38    /* char *: origin host name, also behind a proxy */
 #define CONN_TLS_UP 0x54    /* 1 after verification: libhttp then sends close_notify */
 
-#define HS_STACK    (96 * 1024)     /* what Links needs as a safe margin */
-#define IO_STACK    (32 * 1024)     /* guess, watch the "stack free" log */
+#define HS_STACK    (48 * 1024)     /* most used on a PSP-1000: 9.4 KiB */
+#define IO_STACK    (16 * 1024)     /* most used on a PSP-1000: 1.5 KiB */
 #define MAX_CONN    16
 #define RBUF        4096            /* libhttp reads headers one byte at a time */
 

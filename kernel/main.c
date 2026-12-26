@@ -10,6 +10,8 @@
  *  - browser UI: answer the encrypted-page dialogs (common/uiwarn.h).
  *  - viewer plugin: search with the address in search.txt (common/search.h).
  *  - XMB launcher: start HTTPS for RSS Channel (common/rssssl.h).
+ *  - loadcore: stop it calling into user memory (common/bootfix.h).
+ *  - VSH: unload the shim before libhttp goes (common/vshstop.h).
  *
  * Polling is deliberate: it needs no CFW-specific API and it does not matter
  * in which order the modules are loaded.
@@ -24,6 +26,8 @@
 #include "uiwarn.h"
 #include "search.h"
 #include "rssssl.h"
+#include "bootfix.h"
+#include "vshstop.h"
 
 PSP_MODULE_INFO("nftls_kernel", 0x1006, 1, 0);
 PSP_NO_CREATE_MAIN_THREAD();
@@ -114,15 +118,20 @@ static void thread_opt(SceKernelSMOption *o)
     o->priority = 0x20;
 }
 
-/* The shim lives next to libhttp. When the browser drops libhttp it gives up
- * that memory too, so the shim has to go. */
+/*
+ * The shim lives next to libhttp, in memory that is given away once libhttp is
+ * gone, so it has to be out before then: patch_vsh() sees to that. The poll
+ * loop's own call is the fallback for an unknown vsh_module.
+ */
 static void unload_shim(void)
 {
     SceKernelSMOption o;
     int status = 0, r, u = -1;
 
     thread_opt(&o);
+    klog("unloading shim", g_shim, 0);
     r = sceKernelStopModule(g_shim, 0, NULL, &status, &o);
+    klog("shim stopped", r, status);
     if (r >= 0)
         u = sceKernelUnloadModule(g_shim);
     klog("shim unloaded", r, u);
@@ -426,6 +435,58 @@ static void patch_rss(const SceModule *m)
     klog("rss https on", RSS_NPATCH, text);
 }
 
+/*
+ * Hook the XMB's HTTP stop (common/vshstop.h) and answer its request. The
+ * libhttp stubs keep pointing at the unloaded shim until libhttp goes, a
+ * moment later; sceHttpEnd has run, so nothing calls them. patch() does not
+ * reload the shim for them, as they no longer point into libssl.
+ */
+static void patch_vsh(const SceModule *vsh)
+{
+    static unsigned int *cave, gave_up;
+    unsigned int text = vsh->text_addr;
+    unsigned int *site = (unsigned int *)(text + VS_SITE);
+    int intr;
+
+    if (cave != NULL && cave[VS_REQ]) {
+        cave[VS_REQ] = 0;
+        if (g_shim >= 0)
+            unload_shim();
+        cave[VS_DONE] = 1;
+        return;
+    }
+    if (gave_up == text || vsh->text_size < VS_TEXT_MIN)
+        return;
+    if (cave != NULL && *site == VS_JAL((unsigned int)cave))
+        return;                                             /* hooked */
+    if (*site != VS_JAL(text + VS_UNLOAD) ||
+        *(const unsigned int *)(text + VS_END_SITE) != VS_JAL(text + VS_END_STUB)) {
+        klog("no early unload: unknown vsh_module", *site, text);
+        gave_up = text;
+        return;
+    }
+    if (cave == NULL) {         /* user memory: the VSH's thread runs it */
+        SceUID blk = sceKernelAllocPartitionMemory(2, "nftls_stop", PSP_SMEM_High,
+                                                   4 * VS_WORDS, NULL);
+        if (blk < 0) {
+            klog("no early unload: no memory", blk, 0);
+            gave_up = text;
+            return;
+        }
+        cave = (unsigned int *)sceKernelGetBlockHeadAddr(blk);
+    }
+    vs_build_cave(cave, (unsigned int)cave, text);
+    sceKernelDcacheWritebackInvalidateAll();
+    sceKernelIcacheClearAll();
+
+    intr = sceKernelCpuSuspendIntr();
+    *site = VS_JAL((unsigned int)cave);
+    sceKernelDcacheWritebackInvalidateAll();
+    sceKernelIcacheClearAll();
+    sceKernelCpuResumeIntr(intr);
+    klog("early unload hooked", (unsigned int)cave, text);
+}
+
 static void patch(SceModule *http, SceModule *ssl)
 {
     SceLibraryStubTable *t = find_stubs(http, "sceSsl_lib");
@@ -492,6 +553,56 @@ static void patch(SceModule *http, SceModule *ssl)
          hdr ? HDR_LIMIT : 0, http->text_addr);
 }
 
+/*
+ * Move loadcore's two calls out of user memory (common/bootfix.h). Run from
+ * module_start, while the CFW's code is still there to be copied. Writes
+ * nothing unless the calls, the code and the stored pointers all match.
+ */
+static unsigned int g_boot_copy[BOOT_WORDS];
+static unsigned int g_boot_orig[2];         /* memlmd: sign check, decrypt */
+
+static void bootfix(void)
+{
+    SceModule *lc = find_module("sceLoaderCore");
+    unsigned int *sig, *dec, text, copy = (unsigned int)g_boot_copy;
+    int intr;
+
+    if (lc == NULL || lc->text_size < LC_DEC_STUB + 8) {
+        klog("boot fix: no loadcore", 0, 0);
+        return;
+    }
+    text = lc->text_addr;
+    sig = (unsigned int *)(text + LC_SIG_CALL);
+    dec = (unsigned int *)(text + LC_DEC_CALL);
+    if (*sig != BOOT_JAL(BOOT_BASE + BOOT_SIGCHECK) ||
+        *dec != BOOT_JAL(BOOT_BASE + BOOT_DECRYPT)) {
+        klog("boot fix not needed: loader calls", *sig, *dec);
+        return;
+    }
+    g_boot_orig[0] = *(const unsigned int *)(BOOT_BASE + BOOT_ORIG_SIG);
+    g_boot_orig[1] = *(const unsigned int *)(BOOT_BASE + BOOT_ORIG_DEC);
+    if (g_boot_orig[0] != text + LC_SIG_STUB || g_boot_orig[1] != text + LC_DEC_STUB) {
+        klog("boot fix NOT applied: pointers", g_boot_orig[0], g_boot_orig[1]);
+        return;
+    }
+    if (boot_build(g_boot_copy, copy,
+                   (const unsigned int *)(BOOT_BASE + BOOT_START),
+                   (unsigned int)&g_boot_orig[0], (unsigned int)&g_boot_orig[1]) < 0) {
+        klog("boot fix NOT applied: unknown code", 0, 0);
+        return;
+    }
+    sceKernelDcacheWritebackInvalidateAll();
+    sceKernelIcacheClearAll();
+
+    intr = sceKernelCpuSuspendIntr();
+    *sig = BOOT_JAL(copy + BOOT_SIGCHECK - BOOT_START);
+    *dec = BOOT_JAL(copy + BOOT_DECRYPT - BOOT_START);
+    sceKernelDcacheWritebackInvalidateAll();
+    sceKernelIcacheClearAll();
+    sceKernelCpuResumeIntr(intr);
+    klog("boot fix applied, copy at", copy, text);
+}
+
 static int patch_thread(SceSize args, void *argp)
 {
     klog("patcher running", NFTLS_ABI, 0);
@@ -499,8 +610,11 @@ static int patch_thread(SceSize args, void *argp)
         SceModule *http = find_module("SceHttp_Library");
         SceModule *ssl = find_module("sceSsl_Module");
         SceModule *ui = find_module("sceHVUI_Module");
+        SceModule *vsh = find_module("vsh_module");
         if (ui != NULL)
             patch_ui(ui);
+        if (vsh != NULL)
+            patch_vsh(vsh);
         patch_search(find_module("htmlviewer_plugin_module"));
         patch_rss(find_module("launcher_plugin_module"));
         if (http != NULL && ssl != NULL)
@@ -526,6 +640,7 @@ int module_start(SceSize args, void *argp)
             }
         }
     }
+    bootfix();              /* now: the VSH has not used that memory yet */
     th = sceKernelCreateThread("nftls_patch", patch_thread, 0x18, 0x4000, 0, NULL);
     if (th >= 0)
         sceKernelStartThread(th, 0, NULL);
