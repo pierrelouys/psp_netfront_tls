@@ -1,4 +1,4 @@
-# pspnetfronttls
+# PSP NetFront TLS
 
 TLS 1.3 for the PSP’s built-in Internet Browser (NetFront).
 
@@ -14,6 +14,31 @@ It also makes two related changes to the browser:
 > **Certificate checking is new and only partly tested.** The plugin verifies the certificate chain, dates and host name. On a PSP-1000 an expired certificate was refused; the wrong-host and self-signed cases have so far been tested only on a PC. Revocation is not checked, and NetFront itself is old and unpatched. Don’t use it for banking or important passwords.
 >
 > If sites are refused, check the PSP’s date and time first. Addresses written as numbers (such as `https://192.168.1.1`) are refused. Keep `ca_bundle.der` next to the two plugin files.
+
+## What it’s good for
+
+You can host a page for the PSP on somewhere like GitHub Pages, which is HTTPS only, instead of hunting for a web host that lets you turn HTTPS off.
+
+Sony’s [content guidelines for the PSP Internet Browser](https://archive.org/details/psp-browser-guidelines) explain how to write pages that work well on it.
+
+### Installing things from your page (XPD)
+
+The PSP browser can open `.xpd` files, small text files that tell it what to download and where to put it. See the [XPD description (in French)](https://fr.wikipedia.org/wiki/XPD). A minimal one looks like this:
+
+```ini
+[Info]
+; gdp# saves under ms0:/PSP/GAME, adp# under ms0:/PSP/APP
+EID=gdp#
+Desc=My homebrew
+; size of the download in KB
+Size=1024
+; destination folder name
+Code=MYHOMEBREW
+[File]
+C=https://yourname.github.io/myhomebrew/EBOOT.PBP
+```
+
+XPD installs over HTTPS have **not been tested** with this plugin yet. Only install from sites you trust.
 
 ## Status
 
@@ -88,31 +113,6 @@ Turn the PSP fully off and on after installing or updating.
 - A normal `./build.sh` build logs to `ms0:/seplugins/nftls/nftls.log`; `./build.sh release` writes no log at all, so reproduce problems with a normal build. Delete it, reproduce the problem once, and attach it to your report with your PSP model and firmware. It lists the sites you visited, so trim it first.
 - To rule out the patching, create an empty file named `nopatch` in `seplugins/nftls/` and restart the PSP. The TLS module still loads, but nothing in the browser is changed.
 - Suspending with the browser open is untested.
-
-## What it’s good for
-
-You can host a page for the PSP on somewhere like GitHub Pages, which is HTTPS only, instead of hunting for a web host that lets you turn HTTPS off.
-
-Sony’s [content guidelines for the PSP Internet Browser](https://archive.org/details/psp-browser-guidelines) explain how to write pages that work well on it.
-
-### Installing things from your page (XPD)
-
-The PSP browser can open `.xpd` files, small text files that tell it what to download and where to put it. See the [XPD description (in French)](https://fr.wikipedia.org/wiki/XPD). A minimal one looks like this:
-
-```ini
-[Info]
-; gdp# saves under ms0:/PSP/GAME, adp# under ms0:/PSP/APP
-EID=gdp#
-Desc=My homebrew
-; size of the download in KB
-Size=1024
-; destination folder name
-Code=MYHOMEBREW
-[File]
-C=https://yourname.github.io/myhomebrew/EBOOT.PBP
-```
-
-XPD installs over HTTPS have **not been tested** with this plugin yet. Only install from sites you trust.
 
 ## Licences and credits
 
