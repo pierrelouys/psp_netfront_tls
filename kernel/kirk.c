@@ -1,5 +1,6 @@
-/* pspnetfronttls: taken from the Links Browser PSP port (third_party/kirk-rng),
- * itself from mcidclan's (m-c/d, m-cid) kirk-rng, MIT, see LICENSE-kirk-rng.md.
+/* pspnetfronttls: kirk-rng by pierrelouys, taken from the Links Browser PSP port
+ * (third_party/kirk-rng). Uses mcidclan's (m-c/d, m-cid) kernel loader code,
+ * MIT, see LICENSE-kirk-rng.md.
  * Changed here: module info/start/stop removed; volatile memory accepted as
  * an output buffer. */
 /*

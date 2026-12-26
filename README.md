@@ -75,14 +75,20 @@ C=https://yourname.github.io/myhomebrew/EBOOT.PBP
 
 XPD installs over HTTPS have **not been tested** with this plugin yet. Only install from sites you trust, especially while certificates aren’t checked.
 
-## Licences
+## Licences and credits
 
-- wolfSSL 5.9.4 (downloaded at build time, GPLv3): a binary linking it, `nftls_user.prx`,
-  is distributed under GPLv3.
-- KIRK helper (`kernel/kirk.c`): mcidclan (m-c/d, m-cid), MIT,
-  `kernel/LICENSE-kirk-rng.md`, by way of the Links Browser PSP port.
-- wolfSSL build settings and hooks follow the Links Browser PSP port.
-- `assets/ca_bundle.der`: Mozilla roots (MPL 2.0), from the Links port; unused so far.
-- `tools/nids.tsv`: subset of PSPLibDoc (MIT).
+- [wolfSSL](https://github.com/wolfSSL/wolfssl) 5.9.4 (downloaded at build time,
+  GPLv3): a binary linking it, `nftls_user.prx`, is distributed under GPLv3.
+- KIRK RNG (`kernel/kirk.c`): kirk-rng by
+  [pierrelouys](https://github.com/pierrelouys), using mcidclan's (m-c/d, m-cid)
+  kernel loader code, MIT, see [the licence file](kernel/LICENSE-kirk-rng.md).
+- [Links Browser PSP](https://github.com/pierrelouys/links_browser), pierrelouys's
+  fork of the [2007 port by raf](https://sourceforge.net/projects/pspradio/files/links2/):
+  the KIRK code, wolfSSL build settings and hooks come by way of it.
+- [pspwlanfwpatch](https://github.com/denisuntila/pspwlanfwpatch): the
+  patch-in-RAM discipline follows it.
+- [PSPLibDoc](https://github.com/pspdev/psplibdoc) (MIT): `tools/nids.tsv` is a
+  subset of it.
+- `assets/ca_bundle.der`: Mozilla roots (MPL 2.0), from the Links port; unused so
+  far.
 - The photos were taken on a PSP-1000.
-- The patch-in-RAM discipline follows pspwlanfwpatch.

@@ -167,6 +167,10 @@ or `mpidtext/mpiddata = 5` in kernel/main.c. Both are guesses; log the code.
 - prxtool `dis` uses python capstone if installed
 - tools/prxlib.py, tools/nids.tsv
 
+## TODO
+
+Certificate verification and release tasks, with how to do them: TODO.md.
+
 ## Status, 2026-12-26 (tested on a PSP-1000)
 
 - ABI 2 build works: TLS 1.3 handshakes, about 180-470 ms, no crash.
