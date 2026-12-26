@@ -1,0 +1,301 @@
+/*
+ * pspnetfronttls - kernel patcher.
+ *
+ * Polls for libhttp + libssl. Once libhttp's sceSsl_lib stubs are linked to
+ * libssl, loads the user-mode shim (nftls_user.prx) and rewrites the stubs in
+ * RAM. Nothing in flash is touched. The approach (verify everything, then
+ * write, all or nothing) follows pspwlanfwpatch.
+ *
+ * Polling is deliberate: it needs no CFW-specific API and it does not matter
+ * whether libhttp or libssl is loaded first.
+ */
+#include <pspkernel.h>
+#include <pspsysmem_kernel.h>
+#include <psploadcore.h>
+#include <pspmodulemgr.h>
+#include <stdio.h>
+#include <string.h>
+#include "nftls_abi.h"
+
+PSP_MODULE_INFO("nftls_kernel", 0x1006, 1, 0);
+PSP_NO_CREATE_MAIN_THREAD();
+
+#define POLL_US     (50 * 1000)
+#define SHIM_NAME   "nftls_user.prx"
+#define LOG_NAME    "nftls.log"
+#define MAX_MODULES 128
+
+static const unsigned int hook_nid[NFTLS_NHOOKS] = {
+#define HOOK(nid, name) nid,
+#include "hooks.def"
+#undef HOOK
+};
+
+static char g_dir[128] = "ms0:/seplugins/nftls/";
+static nftls_mail *g_mail;
+static SceUID g_shim = -1;
+static int g_shim_failed;
+static volatile int g_quit;
+
+static void klog(const char *s, unsigned int a, unsigned int b)
+{
+    char path[160], line[160];
+    SceUID fd;
+
+    snprintf(path, sizeof(path), "%s%s", g_dir, LOG_NAME);
+    snprintf(line, sizeof(line), "K %s %08X %08X\n", s, a, b);
+    fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+    if (fd >= 0) {
+        sceIoWrite(fd, line, strlen(line));
+        sceIoClose(fd);
+    }
+}
+
+static SceModule *find_module(const char *name)
+{
+    static SceUID ids[MAX_MODULES];
+    int n = 0, i;
+
+    if (sceKernelGetModuleIdList(ids, sizeof(ids), &n) < 0)
+        return NULL;
+    for (i = 0; i < n && i < MAX_MODULES; i++) {
+        SceModule *m = sceKernelFindModuleByUID(ids[i]);
+        if (m != NULL && strcmp(m->modname, name) == 0)
+            return m;
+    }
+    return NULL;
+}
+
+static SceLibraryStubTable *find_stubs(SceModule *m, const char *lib)
+{
+    unsigned char *p = (unsigned char *)m->stub_top;
+    unsigned char *end = p + m->stub_size;
+
+    while (p < end) {
+        SceLibraryStubTable *t = (SceLibraryStubTable *)p;
+        if (t->len == 0)
+            break;
+        if (t->libname != NULL && strcmp(t->libname, lib) == 0)
+            return t;
+        p += t->len * 4;
+    }
+    return NULL;
+}
+
+/* sizes of the loaded image: what has to fit into user partition 2 */
+static void log_image(SceUID mod)
+{
+    SceModule *m = sceKernelFindModuleByUID(mod);
+    if (m != NULL) {
+        klog("shim text, data", m->text_size, m->data_size);
+        klog("shim bss, base", m->bss_size, m->text_addr);
+    }
+}
+
+/* The smallest start/stop thread stack that does; the default is 256 KB. */
+static void thread_opt(SceKernelSMOption *o)
+{
+    memset(o, 0, sizeof(*o));
+    o->size = sizeof(*o);
+    o->mpidstack = 2;
+    o->stacksize = 0x4000;          /* all of the shim's init runs on it */
+    o->priority = 0x20;
+}
+
+/* The shim lives next to libhttp. When the browser drops libhttp it gives up
+ * that memory too, so the shim has to go. */
+static void unload_shim(void)
+{
+    SceKernelSMOption o;
+    int status = 0, r, u = -1;
+
+    thread_opt(&o);
+    r = sceKernelStopModule(g_shim, 0, NULL, &status, &o);
+    if (r >= 0)
+        u = sceKernelUnloadModule(g_shim);
+    klog("shim unloaded", r, u);
+    g_shim = -1;
+}
+
+static int load_shim(int part)
+{
+    SceKernelLMOption opt;
+    SceKernelSMOption start;
+    SceUID blk, mod, r;
+    int status = 0, i, len;
+    char path[160], args[64];
+
+    if (g_mail == NULL) {
+        blk = sceKernelAllocPartitionMemory(2, "nftls_mail", PSP_SMEM_High, sizeof(nftls_mail), NULL);
+        if (blk < 0) {
+            klog("mailbox alloc failed", blk, 0);
+            return -1;
+        }
+        g_mail = (nftls_mail *)sceKernelGetBlockHeadAddr(blk);
+    }
+    memset(g_mail, 0, sizeof(*g_mail));
+    g_mail->magic = NFTLS_MAGIC;
+    g_mail->abi = NFTLS_ABI;
+    g_mail->part = part;
+    strncpy(g_mail->dir, g_dir, sizeof(g_mail->dir) - 1);
+    sceKernelDcacheWritebackInvalidateAll();
+
+    memset(&opt, 0, sizeof(opt));
+    opt.size = sizeof(opt);
+    opt.mpidtext = part;
+    opt.mpiddata = part;
+    opt.position = PSP_SMEM_Low;
+    opt.access = 1;
+
+    snprintf(path, sizeof(path), "%s%s", g_dir, SHIM_NAME);
+    klog("partition for shim, free in it", part, sceKernelPartitionMaxFreeMemSize(part));
+    klog("free user mem before shim", sceKernelPartitionMaxFreeMemSize(2),
+         sceKernelPartitionTotalFreeMemSize(2));
+    {
+        SceIoStat st;
+        memset(&st, 0, sizeof(st));
+        r = sceIoGetstat(path, &st);
+        klog("shim file size", (unsigned int)st.st_size, r);
+    }
+    mod = sceKernelLoadModule(path, 0, &opt);
+    if (mod < 0) {
+        klog("shim load failed", mod, 0);
+        goto fail;
+    }
+    log_image(mod);
+    /* argument: "mb=XXXXXXXX", becomes one argv[] entry of the shim's main() */
+    len = snprintf(args, sizeof(args), "mb=%08X", (unsigned int)g_mail) + 1;
+    /* Without options the kernel gives module_start a 256 KB stack. */
+    thread_opt(&start);
+    klog("free user mem after load", sceKernelPartitionMaxFreeMemSize(2),
+         sceKernelPartitionTotalFreeMemSize(2));
+    klog("starting shim", mod, len);
+    r = sceKernelStartModule(mod, len, args, &status, &start);
+    klog("start returned", r, status);
+    if (r < 0) {
+        klog("shim start failed", r, 0);
+        sceKernelUnloadModule(mod);
+        goto fail;
+    }
+    if (!g_mail->ready) {
+        klog("shim never became ready", 0, 0);
+        sceKernelUnloadModule(mod);
+        goto fail;
+    }
+    g_shim = mod;
+    klog("shim ready; free user mem", sceKernelPartitionMaxFreeMemSize(2),
+         sceKernelPartitionTotalFreeMemSize(2));
+    return 0;
+fail:
+    g_shim_failed = 1;      /* do not retry every 50 ms; reboot the VSH to retry */
+    return -1;
+}
+
+/* a linked user -> user import stub is "j target; nop" */
+static unsigned int stub_target(const unsigned int *stub)
+{
+    if ((stub[0] >> 26) != 2)
+        return 0;
+    return ((stub[0] & 0x03FFFFFF) << 2) | ((unsigned int)stub & 0xF0000000);
+}
+
+static void patch(SceModule *http, SceModule *ssl)
+{
+    SceLibraryStubTable *t = find_stubs(http, "sceSsl_lib");
+    unsigned int *stub[NFTLS_NHOOKS];
+    unsigned int lo = ssl->text_addr, hi = ssl->text_addr + ssl->text_size;
+    int h, i, intr;
+
+    if (t == NULL)
+        return;
+    for (h = 0; h < NFTLS_NHOOKS; h++) {
+        for (i = 0; i < t->stubcount && t->nidtable[i] != hook_nid[h]; i++)
+            ;
+        if (i == t->stubcount) {
+            static int said;
+            if (!said++)
+                klog("NID missing in libhttp", hook_nid[h], t->stubcount);
+            return;
+        }
+        stub[h] = (unsigned int *)t->stubtable + 2 * i;
+    }
+
+    if (g_shim >= 0 && stub_target(stub[0]) == g_mail->fn[0])
+        return;                                     /* already patched */
+
+    for (h = 0; h < NFTLS_NHOOKS; h++) {            /* all linked to libssl? */
+        unsigned int a = stub_target(stub[h]);
+        if (a < lo || a >= hi) {
+            static int said;
+            if (!said++)
+                klog("stub not (yet) linked to libssl", h, stub[h][0]);
+            return;
+        }
+    }
+
+    if (g_shim < 0 && (g_shim_failed || load_shim(http->mpid_text) < 0))
+        return;
+
+    {   /* test switch: a file named "nopatch" loads the shim but hooks nothing */
+        char path[160];
+        SceIoStat st;
+        static int said;
+        snprintf(path, sizeof(path), "%snopatch", g_dir);
+        if (sceIoGetstat(path, &st) >= 0) {
+            if (!said++)
+                klog("nopatch: hooks left alone", 0, 0);
+            return;
+        }
+    }
+
+    intr = sceKernelCpuSuspendIntr();
+    for (h = 0; h < NFTLS_NHOOKS; h++) {
+        stub[h][0] = 0x08000000 | ((g_mail->fn[h] >> 2) & 0x03FFFFFF);
+        stub[h][1] = 0;
+    }
+    sceKernelDcacheWritebackInvalidateAll();
+    sceKernelIcacheClearAll();
+    sceKernelCpuResumeIntr(intr);
+    klog("patched libhttp stubs", NFTLS_NHOOKS, (unsigned int)stub[0]);
+}
+
+static int patch_thread(SceSize args, void *argp)
+{
+    klog("patcher running", NFTLS_ABI, 0);
+    while (!g_quit) {
+        SceModule *http = find_module("SceHttp_Library");
+        SceModule *ssl = find_module("sceSsl_Module");
+        if (http != NULL && ssl != NULL)
+            patch(http, ssl);
+        else if (http == NULL && g_shim >= 0)
+            unload_shim();
+        sceKernelDelayThread(POLL_US);
+    }
+    return 0;
+}
+
+int module_start(SceSize args, void *argp)
+{
+    SceUID th;
+
+    if (args > 0 && argp != NULL) {             /* argp = path of this plugin */
+        const char *slash = strrchr((const char *)argp, '/');
+        if (slash != NULL) {
+            unsigned int n = slash - (const char *)argp + 1;
+            if (n < sizeof(g_dir)) {
+                memcpy(g_dir, argp, n);
+                g_dir[n] = 0;
+            }
+        }
+    }
+    th = sceKernelCreateThread("nftls_patch", patch_thread, 0x18, 0x4000, 0, NULL);
+    if (th >= 0)
+        sceKernelStartThread(th, 0, NULL);
+    return 0;
+}
+
+int module_stop(SceSize args, void *argp)
+{
+    g_quit = 1;             /* stubs stay patched: unload only with a VSH restart */
+    return 0;
+}

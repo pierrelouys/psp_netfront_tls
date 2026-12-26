@@ -1,0 +1,37 @@
+#!/bin/sh
+# Build pspnetfronttls with a PSPDEV toolchain. Fetches wolfSSL on the first run.
+#   ./build.sh          build everything into dist/
+#   ./build.sh clean
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+cd "$ROOT"
+JOBS=$(nproc 2>/dev/null || sysctl -n hw.ncpu)
+
+if [ "${1:-}" = clean ]; then
+    rm -rf build dist
+    for d in kernel user; do make -C $d clean >/dev/null 2>&1 || true; done
+    exit 0
+fi
+
+sh tools/fetch_wolfssl.sh
+# always rebuild our own objects: make does not track their headers
+for d in kernel user; do make -C $d clean >/dev/null 2>&1 || true; done
+# plain compile + archive: no CMake, no configure step, no feature probes
+make -f wolfssl.mk -j"$JOBS"
+
+make -C kernel -j"$JOBS"
+make -C user -j"$JOBS"
+mkdir -p dist/seplugins/nftls
+cp kernel/nftls_kernel.prx user/nftls_user.prx dist/seplugins/nftls/
+
+# size report: send this back if the module still does not load
+REPORT=dist/size-report.txt
+{
+    echo "== files"; wc -c dist/seplugins/nftls/*.prx
+    echo "== nftls_user sections"; psp-size user/nftls_user.elf
+    echo "== 40 largest symbols"; psp-nm -S --size-sort -r user/nftls_user.elf | head -40
+} > "$REPORT"
+cat "$REPORT"
+TOTAL=$(psp-size user/nftls_user.elf | awk 'NR==2 {print $4}')
+echo "nftls_user image: $TOTAL bytes (about 662000 were free on the test PSP-1000)"
+echo "OK: copy dist/seplugins to the memory stick."
