@@ -19,6 +19,8 @@ It also makes two related changes to the browser:
 
 You can host a page for the PSP on somewhere like GitHub Pages, which is HTTPS only, instead of hunting for a web host that lets you turn HTTPS off.
 
+For a working example, open the [KIRK Lava Lamp site](https://pierrelouys.github.io/kirk-lava-lamp/) on the PSP. It is made for the PSP’s browser and served by GitHub Pages, with Flash movies that fetch further movies over HTTPS as they play. Its source is in the `site` branch of [kirk-lava-lamp](https://github.com/pierrelouys/kirk-lava-lamp/tree/site), along with `NETFRONT_REFERENCE.md`, a reference to what this browser can and can’t do.
+
 Sony’s [content guidelines for the PSP Internet Browser](https://archive.org/details/psp-browser-guidelines) explain how to write pages that work well on it.
 
 ### Installing things from your page (XPD)
@@ -38,7 +40,9 @@ Code=MYHOMEBREW
 C=https://yourname.github.io/myhomebrew/EBOOT.PBP
 ```
 
-XPD installs over HTTPS have **not been tested** with this plugin yet. Only install from sites you trust.
+The PSP saves the files as they are and unpacks nothing. An app with more than an `EBOOT.PBP` can follow the showcase site: its XPD downloads a small installer and a `data.zip`, and running the installer once unpacks the app. The source and an XPD template are in the `installer/` folder of the `site` branch of kirk-lava-lamp.
+
+This works over HTTPS with the plugin: on a PSP-1000 the showcase site’s XPD installed, and the installer unpacked the app.
 
 ## Status
 
