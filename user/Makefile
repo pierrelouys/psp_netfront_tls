@@ -1,6 +1,6 @@
 # Built by ../build.sh, which builds wolfSSL into ../build/wolfssl first.
 TARGET = nftls_user
-OBJS = main.o shim.o mem.o kirk_stub.o paf_stubs.o
+OBJS = main.o shim.o trust.o mem.o kirk_stub.o paf_stubs.o
 WOLF = ../build/wolfssl
 INCDIR = ../common ../wolfcfg $(WOLF)/src $(shell psp-config --pspsdk-path)/lib
 LIBDIR = $(WOLF)

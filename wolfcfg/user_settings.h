@@ -36,6 +36,7 @@
 #define HAVE_POLY1305
 #define HAVE_ONE_TIME_AUTH
 #define HAVE_ECC
+#define HAVE_ECC384          /* many chains use P-384 */
 #define ECC_SHAMIR
 #define ECC_TIMING_RESISTANT
 #define ECC_MIN_KEY_SZ 224

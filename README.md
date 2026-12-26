@@ -4,9 +4,16 @@ TLS 1.3 for the PSP’s built-in Internet Browser (NetFront).
 
 The stock browser stops at TLS 1.0, so most HTTPS sites refuse to talk to it. This plugin hands the browser’s TLS connections to [wolfSSL](https://www.wolfssl.com/) (TLS 1.2 and 1.3, with SNI). It patches memory only and never writes to flash.
 
+It also makes two related changes to the browser:
+
+- **No more encrypted-page questions.** The “You are about to move / return / be redirected…” dialogs are answered “Yes” for you.
+- **Longer response headers.** The stock limit of 5,000 bytes is too small for sites such as Wikipedia and x.com, so it is raised to 12 KB.
+
 ![The PSPDEV home page on a PSP-1000](docs/img/pspdev.jpg)
 
-> **Warning: server certificates are not checked yet.** Someone between you and a site could impersonate it, read what you send and change what you download. Don’t log in, pay or type anything private.
+> **Certificate checking is new and only partly tested.** The plugin verifies the certificate chain, dates and host name. On a PSP-1000 an expired certificate was refused; the wrong-host and self-signed cases have so far been tested only on a PC. Revocation is not checked, and NetFront itself is old and unpatched. Don’t use it for banking or important passwords.
+>
+> If sites are refused, check the PSP’s date and time first. Addresses written as numbers (such as `https://192.168.1.1`) are refused. Keep `ca_bundle.der` next to the two plugin files.
 
 ## Status
 
@@ -19,10 +26,13 @@ Early, and **tested only on a PSP-1000**. Reports from other models are welcome.
 | BBC | Loads, though not every image does |
 | DuckDuckGo Lite | Loads |
 | playstation.com | Loads |
-| Wikipedia | Fails with error `80431066` (cause not yet known) |
+| Wikipedia | Loads; a very long article ran out of memory |
+| x.com | Loads |
 | Google | Connects, but searching says the browser isn’t supported |
 
-The plugin changes only the secure connection. The browser’s old JavaScript and page rendering stay as they were.
+The browser’s old JavaScript and page rendering stay as they were, and so does its memory limit: on a PSP-1000 a very large page can still run out of memory.
+
+A refused certificate shows only the browser’s generic SSL error. There is no “continue anyway”.
 
 ![ppsspp.org on a PSP-1000](docs/img/ppsspp.jpg)
 
@@ -30,9 +40,15 @@ The plugin changes only the secure connection. The browser’s old JavaScript an
 
 (The photos are of the screen because NetFront doesn’t work with the screenshot plugin.)
 
+## Encrypted-page dialogs
+
+All of them are answered “Yes”, **including the warnings about leaving encryption**, so check the address before typing anything private. On a PSP-1000 this has been seen working for pages going into encryption (moving, returning and redirecting); the leaving direction uses the same code but has only been run in an emulator. Other dialogs, such as the one asking to re-send form data, are left alone.
+
+To get the dialogs back, create an empty file named `keepwarn` in `seplugins/nftls/` and restart the PSP.
+
 ## Install
 
-Build with the PSPDEV toolchain and make (`./build.sh`, which downloads wolfSSL on the first run), then copy `dist/seplugins/nftls/` to the memory stick (`ms0:/seplugins/nftls/`, or
+Build with the PSPDEV toolchain (`./build.sh`, which needs make, and curl or wget to download wolfSSL on the first run), then copy `dist/seplugins/nftls/` to the memory stick (`ms0:/seplugins/nftls/`, or
 `ef0:` on a PSP Go; the plugin uses whatever folder it was loaded from). Enable
 `nftls_kernel.prx` **for VSH only** in your CFW's plugin list, for example
 
@@ -46,8 +62,8 @@ Turn the PSP fully off and on after installing or updating.
 
 ## Troubleshooting
 
-- The log is `ms0:/seplugins/nftls/nftls.log`. Delete it, reproduce the problem once, and attach it to your report with your PSP model and firmware.
-- To rule out the patching, create an empty file named `nopatch` in `seplugins/nftls/`. The module loads but the browser is left alone.
+- The log is `ms0:/seplugins/nftls/nftls.log`. Delete it, reproduce the problem once, and attach it to your report with your PSP model and firmware. It lists the sites you visited, so trim it first.
+- To rule out the patching, create an empty file named `nopatch` in `seplugins/nftls/` and restart the PSP. The TLS module still loads, but nothing in the browser is changed.
 - Suspending with the browser open is untested.
 
 ## What it’s good for
@@ -73,7 +89,7 @@ Code=MYHOMEBREW
 C=https://yourname.github.io/myhomebrew/EBOOT.PBP
 ```
 
-XPD installs over HTTPS have **not been tested** with this plugin yet. Only install from sites you trust, especially while certificates aren’t checked.
+XPD installs over HTTPS have **not been tested** with this plugin yet. Only install from sites you trust.
 
 ## Licences and credits
 
@@ -89,6 +105,7 @@ XPD installs over HTTPS have **not been tested** with this plugin yet. Only inst
   patch-in-RAM discipline follows it.
 - [PSPLibDoc](https://github.com/pspdev/psplibdoc) (MIT): `tools/nids.tsv` is a
   subset of it.
-- `assets/ca_bundle.der`: Mozilla roots (MPL 2.0), from the Links port; unused so
-  far.
+- `assets/ca_bundle.der`: Mozilla roots (MPL 2.0), from the Links port, used to
+  verify servers.
 - The photos were taken on a PSP-1000.
+

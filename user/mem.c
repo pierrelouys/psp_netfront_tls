@@ -1,7 +1,8 @@
-/* All large or numerous allocations go to PAF's heap: user partition 2 has
- * only ~646 KiB free while the browser runs, and our code already needs most
- * of it. Nothing allocated here outlives its connection, in case the VSH
- * tears the heap down between browser sessions. */
+/* All run-time allocations go to PAF's heap, so they do not have to come out of
+ * user partition 2 (~646 KiB free while the browser runs) or the volatile
+ * partition that holds this module and its stacks. The shared context with its
+ * roots lives until module_stop frees it, in case the VSH tears the heap down
+ * between browser sessions. */
 #include <stddef.h>
 #include <string.h>
 #include "shim.h"

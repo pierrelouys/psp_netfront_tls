@@ -22,9 +22,9 @@ make -f wolfssl.mk -j"$JOBS"
 make -C kernel -j"$JOBS"
 make -C user -j"$JOBS"
 mkdir -p dist/seplugins/nftls
-cp kernel/nftls_kernel.prx user/nftls_user.prx dist/seplugins/nftls/
+cp kernel/nftls_kernel.prx user/nftls_user.prx assets/ca_bundle.der dist/seplugins/nftls/
 
-# size report: send this back if the module still does not load
+# size report: send this back if the module does not load
 REPORT=dist/size-report.txt
 {
     echo "== files"; wc -c dist/seplugins/nftls/*.prx
@@ -33,5 +33,5 @@ REPORT=dist/size-report.txt
 } > "$REPORT"
 cat "$REPORT"
 TOTAL=$(psp-size user/nftls_user.elf | awk 'NR==2 {print $4}')
-echo "nftls_user image: $TOTAL bytes (about 662000 were free on the test PSP-1000)"
+echo "nftls_user image: $TOTAL bytes (its partition had about 1.8 MB free on the test PSP-1000)"
 echo "OK: copy dist/seplugins to the memory stick."

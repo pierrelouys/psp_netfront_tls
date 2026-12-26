@@ -1,13 +1,16 @@
 /*
  * pspnetfronttls - kernel patcher.
  *
- * Polls for libhttp + libssl. Once libhttp's sceSsl_lib stubs are linked to
- * libssl, loads the user-mode shim (nftls_user.prx) and rewrites the stubs in
- * RAM. Nothing in flash is touched. The approach (verify everything, then
- * write, all or nothing) follows pspwlanfwpatch.
+ * Polls for the browser's modules and patches them in RAM; nothing in flash is
+ * touched. The approach (verify everything, then write, all or nothing)
+ * follows pspwlanfwpatch.
+ *  - libhttp + libssl: once libhttp's sceSsl_lib stubs are linked, load the
+ *    user-mode shim (nftls_user.prx), point the stubs at it and raise
+ *    libhttp's response header limit.
+ *  - browser UI: answer the encrypted-page dialogs (common/uiwarn.h).
  *
  * Polling is deliberate: it needs no CFW-specific API and it does not matter
- * whether libhttp or libssl is loaded first.
+ * in which order the modules are loaded.
  */
 #include <pspkernel.h>
 #include <pspsysmem_kernel.h>
@@ -16,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "nftls_abi.h"
+#include "uiwarn.h"
 
 PSP_MODULE_INFO("nftls_kernel", 0x1006, 1, 0);
 PSP_NO_CREATE_MAIN_THREAD();
@@ -82,7 +86,7 @@ static SceLibraryStubTable *find_stubs(SceModule *m, const char *lib)
     return NULL;
 }
 
-/* sizes of the loaded image: what has to fit into user partition 2 */
+/* sizes of the loaded image: it has to fit into libhttp's partition */
 static void log_image(SceUID mod)
 {
     SceModule *m = sceKernelFindModuleByUID(mod);
@@ -199,12 +203,114 @@ static unsigned int stub_target(const unsigned int *stub)
     return ((stub[0] & 0x03FFFFFF) << 2) | ((unsigned int)stub & 0xF0000000);
 }
 
+/*
+ * libhttp gives up with 80431064 when the response headers exceed the request's
+ * limit, 5000 bytes by default, and NetFront never raises it. A retry of that
+ * request then fails with 80431066. Make the header loop use HDR_LIMIT instead.
+ * The third entry fixes its buffer growth, which copies 1498 of 1500 bytes.
+ * Offsets are into the analysed libhttp.prx: all words must match.
+ */
+#define HDR_LIMIT 0x3000    /* allocated from libhttp's small pool */
+
+static const struct { unsigned int off, old, new; } hdr_patch[] = {
+    { 0x137F0, 0x8FC900B0, 0x24090000 | HDR_LIMIT },    /* li t1 */
+    { 0x1387C, 0x8FC400B0, 0x24040000 | HDR_LIMIT },    /* li a0 */
+    { 0x1391C, 0x240605DA, 0x240605DC },                /* li a2, 1500 */
+    { 0x13928, 0x8FC400B0, 0x24040000 | HDR_LIMIT },
+    { 0x139D0, 0x8FC900B0, 0x24090000 | HDR_LIMIT },
+    { 0x139EC, 0x8FC900B0, 0x24090000 | HDR_LIMIT },
+};
+#define NHDR (sizeof(hdr_patch) / sizeof(hdr_patch[0]))
+
+static int hdr_patch_fits(const SceModule *http)
+{
+    unsigned int i;
+
+    for (i = 0; i < NHDR; i++) {
+        unsigned int off = hdr_patch[i].off;
+        if (off + 4 > http->text_size ||
+            *(const unsigned int *)(http->text_addr + off) != hdr_patch[i].old)
+            return 0;
+    }
+    return 1;
+}
+
+/*
+ * Answer the browser's encrypted-page questions with yes (common/uiwarn.h).
+ * A file named "keepwarn" or "nopatch" in the plugin folder leaves them alone.
+ */
+static unsigned int *g_cave;
+
+static void patch_ui(const SceModule *ui)
+{
+    static unsigned int said_base, seen;
+    unsigned int text = ui->text_addr, i;
+    unsigned int *site = (unsigned int *)(text + UI_SITE);
+    char path[160];
+    SceIoStat st;
+    int intr;
+
+    if (ui->text_size < UI_TEXT_MIN)
+        return;
+    if (g_cave != NULL && site[0] == JMP((unsigned int)g_cave)) {   /* patched */
+        if (g_cave[CAVE_CODE] != seen) {
+            seen = g_cave[CAVE_CODE];
+            klog("warning answered: count, type", seen, g_cave[CAVE_CODE + 1]);
+        }
+        return;
+    }
+    snprintf(path, sizeof(path), "%skeepwarn", g_dir);
+    if (sceIoGetstat(path, &st) >= 0)
+        return;
+    snprintf(path, sizeof(path), "%snopatch", g_dir);
+    if (sceIoGetstat(path, &st) >= 0)
+        return;
+
+    for (i = 0; i < UI_NEXPECT; i++) {
+        unsigned int want = ui_expect[i].word;
+        if (ui_expect[i].reloc)
+            want = JAL(text + want);
+        if (*(const unsigned int *)(text + ui_expect[i].off) != want) {
+            if (said_base != text) {
+                said_base = text;
+                klog("warnings unchanged: unknown viewer", i, text);
+            }
+            return;
+        }
+    }
+
+    if (g_cave == NULL) {       /* user memory: the UI's thread runs it */
+        SceUID blk = sceKernelAllocPartitionMemory(2, "nftls_ui", PSP_SMEM_High,
+                                                   4 * CAVE_WORDS, NULL);
+        if (blk < 0) {
+            if (said_base != text) {
+                said_base = text;
+                klog("warnings unchanged: no memory", blk, 0);
+            }
+            return;
+        }
+        g_cave = (unsigned int *)sceKernelGetBlockHeadAddr(blk);
+    }
+    ui_build_cave(g_cave, (unsigned int)g_cave, text);
+    seen = 0;
+    sceKernelDcacheWritebackInvalidateAll();
+    sceKernelIcacheClearAll();
+
+    intr = sceKernelCpuSuspendIntr();
+    site[0] = JMP((unsigned int)g_cave);
+    site[1] = 0;
+    sceKernelDcacheWritebackInvalidateAll();
+    sceKernelIcacheClearAll();
+    sceKernelCpuResumeIntr(intr);
+    klog("encrypted-page warnings off", (unsigned int)g_cave, text);
+}
+
 static void patch(SceModule *http, SceModule *ssl)
 {
     SceLibraryStubTable *t = find_stubs(http, "sceSsl_lib");
     unsigned int *stub[NFTLS_NHOOKS];
     unsigned int lo = ssl->text_addr, hi = ssl->text_addr + ssl->text_size;
-    int h, i, intr;
+    int h, i, intr, hdr;
 
     if (t == NULL)
         return;
@@ -248,15 +354,21 @@ static void patch(SceModule *http, SceModule *ssl)
         }
     }
 
+    hdr = hdr_patch_fits(http);
+
     intr = sceKernelCpuSuspendIntr();
     for (h = 0; h < NFTLS_NHOOKS; h++) {
         stub[h][0] = 0x08000000 | ((g_mail->fn[h] >> 2) & 0x03FFFFFF);
         stub[h][1] = 0;
     }
+    for (i = 0; hdr && i < (int)NHDR; i++)
+        *(unsigned int *)(http->text_addr + hdr_patch[i].off) = hdr_patch[i].new;
     sceKernelDcacheWritebackInvalidateAll();
     sceKernelIcacheClearAll();
     sceKernelCpuResumeIntr(intr);
     klog("patched libhttp stubs", NFTLS_NHOOKS, (unsigned int)stub[0]);
+    klog(hdr ? "header limit raised to" : "header limit unchanged: unknown libhttp",
+         hdr ? HDR_LIMIT : 0, http->text_addr);
 }
 
 static int patch_thread(SceSize args, void *argp)
@@ -265,6 +377,9 @@ static int patch_thread(SceSize args, void *argp)
     while (!g_quit) {
         SceModule *http = find_module("SceHttp_Library");
         SceModule *ssl = find_module("sceSsl_Module");
+        SceModule *ui = find_module("sceHVUI_Module");
+        if (ui != NULL)
+            patch_ui(ui);
         if (http != NULL && ssl != NULL)
             patch(http, ssl);
         else if (http == NULL && g_shim >= 0)

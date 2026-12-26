@@ -60,6 +60,11 @@ void shim_log(const char *fmt, ...)
     sceKernelSignalSema(g_log_lock, 1);
 }
 
+const char *shim_dir(void)
+{
+    return g_mail->dir;
+}
+
 /* ---- wolfSSL platform hooks (as in the Links port) ---- */
 
 static unsigned char g_draw[64] __attribute__((aligned(64)));
@@ -141,8 +146,8 @@ int module_stop(SceSize args, void *argp)
 {
     (void)args; (void)argp;
     shim_mark("module_stop");
-    wolfSSL_Cleanup();
     shim_exit();
+    wolfSSL_Cleanup();
     sceKernelDeleteSema(g_log_lock);
     g_log_lock = -1;
     return 0;

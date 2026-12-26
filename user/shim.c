@@ -3,8 +3,8 @@
  * connections, implemented on wolfSSL. Signatures and return conventions come
  * from reading libhttp.prx (see HANDOFF.md).
  *
- * FIRST MILESTONE: the server certificate is NOT verified. Any man in the
- * middle is accepted. Do not ship this to users without saying so.
+ * The server certificate chain, dates and host name are verified against
+ * ca_bundle.der in the plugin folder. Revocation is not checked.
  */
 #include <pspkernel.h>
 #include <pspnet_inet.h>
@@ -16,7 +16,12 @@
 #include <wolfssl/ssl.h>
 #include <wolfssl/wolfcrypt/memory.h>
 
+#include <stdio.h>
+#include <wolfssl/error-ssl.h>
+#include <wolfssl/wolfcrypt/error-crypt.h>
+
 #include "shim.h"
+#include "trust.h"
 
 #define CTX_MAGIC   0x58544354u
 #define SSL_MAGIC   0x4C535354u
@@ -37,6 +42,7 @@
 #define HS_STACK    (96 * 1024)     /* what Links needs as a safe margin */
 #define IO_STACK    (32 * 1024)     /* guess, watch the "stack free" log */
 #define MAX_CONN    16
+#define RBUF        4096            /* libhttp reads headers one byte at a time */
 
 /* debug: record the first few entries of a function; the last line in nftls.log
  * then shows where a freeze happened */
@@ -60,8 +66,14 @@ typedef struct {
     int fd;
     int err;
     int up;
-    WOLFSSL_CTX *wctx;          /* one per connection: wolfSSL is SINGLE_THREADED */
+    int hdr_len;                /* response bytes seen, up to the blank line */
+    int hdr_done;
+    uint32_t hdr_tail;          /* last four of them */
     WOLFSSL *wssl;
+    /* timing of the current response, microseconds */
+    unsigned int t_start, t_last, us_net, us_read, in_net, in_plain;
+    unsigned char *rbuf;        /* plaintext not yet handed to libhttp */
+    int rpos, rlen;
     worker io;                  /* reads, writes and shutdown */
     SceUID lock;                /* one call at a time per connection */
 } shim_ssl;
@@ -70,7 +82,9 @@ static SceUID g_hs_lock = -1;
 static worker g_hs;             /* one handshake at a time */
 static shim_ssl *g_conn[MAX_CONN];
 static int g_part = 2;
-static int g_low = 0x7FFFFFFF;  /* least free stack seen on an I/O thread */
+/* One context for all connections, so the roots are loaded once. wolfSSL is
+ * SINGLE_THREADED: create and free SSL objects only while holding g_hs_lock. */
+static WOLFSSL_CTX *g_wctx;
 
 static void *zalloc(size_t size)
 {
@@ -147,11 +161,16 @@ static int io_recv(WOLFSSL *w, char *buf, int len, void *ctx)
 {
     TRACE();
 
-    int r = sceNetInetRecv(((shim_ssl *)ctx)->fd, buf, len, 0);
+    shim_ssl *s = ctx;
+    unsigned int t0 = sceKernelGetSystemTimeLow();
+    int r = sceNetInetRecv(s->fd, buf, len, 0);
     int e;
     (void)w;
-    if (r > 0)
+    s->us_net += sceKernelGetSystemTimeLow() - t0;
+    if (r > 0) {
+        s->in_net += r;
         return r;
+    }
     if (r == 0)
         return WOLFSSL_CBIO_ERR_CONN_CLOSE;
     e = sceNetInetGetErrno();
@@ -207,16 +226,6 @@ static int get_host(const void *conn, char *out, int size)
     return h[i] == 0 ? i : 0;
 }
 
-static int is_ipv4(const char *s)
-{
-    while (*s)
-        if (!((*s >= '0' && *s <= '9') || *s == '.'))
-            return 0;
-        else
-            s++;
-    return 1;
-}
-
 static int map_error(shim_ssl *s, int ret)
 {
     int e = wolfSSL_get_error(s->wssl, ret);
@@ -233,44 +242,96 @@ static int map_error(shim_ssl *s, int ret)
 
 /* ---- handshake ------------------------------------------------------- */
 
+/* runs on the handshake thread, g_hs_lock held by the caller */
+static WOLFSSL_CTX *shared_ctx(void)
+{
+    static int groups[] = { WOLFSSL_ECC_X25519, WOLFSSL_ECC_SECP256R1, WOLFSSL_ECC_SECP384R1 };
+    WOLFSSL_CTX *ctx;
+    char path[160];
+    unsigned int t0;
+    int n, seen = 0;
+
+    if (g_wctx != NULL)
+        return g_wctx;
+    ctx = wolfSSL_CTX_new(wolfTLS_client_method());
+    if (ctx == NULL)
+        return NULL;
+    wolfSSL_CTX_SetMinVersion(ctx, WOLFSSL_TLSV1_2);
+    wolfSSL_CTX_set_verify(ctx, WOLFSSL_VERIFY_PEER, NULL);
+    wolfSSL_CTX_set_groups(ctx, groups, 3);
+    wolfSSL_CTX_SetIORecv(ctx, io_recv);
+    wolfSSL_CTX_SetIOSend(ctx, io_send);
+
+    snprintf(path, sizeof(path), "%sca_bundle.der", shim_dir());
+    t0 = sceKernelGetSystemTimeLow();
+    n = trust_load(ctx, path, &seen);
+    shim_log("U roots: %d of %d loaded in %u ms", n, seen,
+             (sceKernelGetSystemTimeLow() - t0) / 1000);
+    if (n == 0) {       /* fail closed, and try again next time */
+        shim_log("U no usable roots: is ca_bundle.der there, is the clock right?");
+        wolfSSL_CTX_free(ctx);
+        return NULL;
+    }
+    g_wctx = ctx;
+    return g_wctx;
+}
+
+static void log_verify_error(int e)
+{
+    const char *why = NULL;
+
+    if (e == ASN_BEFORE_DATE_E || e == ASN_AFTER_DATE_E)
+        why = "certificate date: check the PSP's clock";
+    else if (e == DOMAIN_NAME_MISMATCH)
+        why = "certificate is for another host";
+    else if (e == ASN_NO_SIGNER_E || e == ASN_SELF_SIGNED_E)
+        why = "certificate not signed by a known root";
+    if (why != NULL)
+        shim_log("U REFUSED: %s", why);
+}
+
 static int handshake(void *arg)
 {
     shim_ssl *s = arg;
     static char alpn[] = "http/1.1";
-    static int groups[] = { WOLFSSL_ECC_X25519, WOLFSSL_ECC_SECP256R1, WOLFSSL_ECC_SECP384R1 };
     char host[256];
     int n, r;
 
     TRACE_AT("hs: on own thread");
     if (s->wssl == NULL) {
-        s->wctx = wolfSSL_CTX_new(wolfTLS_client_method());
-        if (s->wctx == NULL)
+        WOLFSSL_CTX *ctx = shared_ctx();
+        WOLFSSL *ssl;
+
+        if (ctx == NULL)
             return -1;
-        wolfSSL_CTX_SetMinVersion(s->wctx, WOLFSSL_TLSV1_2);
-        wolfSSL_CTX_set_verify(s->wctx, WOLFSSL_VERIFY_NONE, NULL);
-        wolfSSL_CTX_set_groups(s->wctx, groups, 3);
-        wolfSSL_CTX_SetIORecv(s->wctx, io_recv);
-        wolfSSL_CTX_SetIOSend(s->wctx, io_send);
-        TRACE_AT("hs: wolfSSL_new");
-        s->wssl = wolfSSL_new(s->wctx);
-        if (s->wssl == NULL)
-            return -1;
-        wolfSSL_SetIOReadCtx(s->wssl, s);
-        wolfSSL_SetIOWriteCtx(s->wssl, s);
         TRACE_AT("hs: read host name");
         n = get_host(s->conn, host, sizeof(host));
-        if (n > 0 && !is_ipv4(host))
-            wolfSSL_UseSNI(s->wssl, WOLFSSL_SNI_HOST_NAME, host, (unsigned short)n);
-        else
-            shim_log("U no SNI (host %s)", n > 0 ? "is an address" : "not readable");
+        if (n <= 0) {
+            shim_log("U REFUSED: host name not readable");
+            return -1;
+        }
+        TRACE_AT("hs: wolfSSL_new");
+        ssl = wolfSSL_new(ctx);
+        if (ssl == NULL)
+            return -1;
+        if (trust_set_host(ssl, host) != 0 ||
+            wolfSSL_UseSNI(ssl, WOLFSSL_SNI_HOST_NAME, host, (unsigned short)n) != WOLFSSL_SUCCESS) {
+            shim_log("U REFUSED: cannot check host %s (IP address?)", host);
+            wolfSSL_free(ssl);
+            return -1;
+        }
+        s->wssl = ssl;          /* only once the host check is in place */
+        wolfSSL_SetIOReadCtx(s->wssl, s);
+        wolfSSL_SetIOWriteCtx(s->wssl, s);
         wolfSSL_UseALPN(s->wssl, alpn, sizeof(alpn) - 1, WOLFSSL_ALPN_CONTINUE_ON_MISMATCH);
         wolfSSL_UseKeyShare(s->wssl, WOLFSSL_ECC_X25519);
-        shim_log("U connect %s fd=%d", n > 0 ? host : "?", s->fd);
+        shim_log("U connect %s fd=%d", host, s->fd);
     }
     TRACE_AT("hs: wolfSSL_connect");
     r = wolfSSL_connect(s->wssl);
     TRACE_AT("hs: wolfSSL_connect returned");
     if (r != WOLFSSL_SUCCESS) {
+        log_verify_error(wolfSSL_get_error(s->wssl, r));
         s->err = map_error(s, r);
         /* libhttp treats a result >= 0 as success for most error codes */
         if (s->err != E_SYSCALL)
@@ -315,15 +376,60 @@ static int sh_SSL_do_handshake(shim_ssl *s)
 
 typedef struct { shim_ssl *s; void *buf; int len; } io_args;
 
+/* log the size of each response's headers (libhttp has a limit on them) */
+static void count_header(shim_ssl *s, const unsigned char *p, int n)
+{
+    while (n-- > 0 && !s->hdr_done) {
+        s->hdr_tail = (s->hdr_tail << 8) | *p++;
+        s->hdr_len++;
+        if (s->hdr_tail == 0x0D0A0D0Au || (s->hdr_tail & 0xFFFF) == 0x0A0Au) {
+            s->hdr_done = 1;
+            shim_log("U headers %d bytes fd=%d", s->hdr_len, s->fd);
+        }
+    }
+}
+
+/* "net" is time blocked in recv; "tls" is the rest of wolfSSL_read, mostly
+ * decryption (wall time, so it includes being preempted). "span" runs from the
+ * request to the last data; what is left of it was spent outside this module. */
+static void log_transfer(shim_ssl *s)
+{
+    if (s->in_plain > 0)
+        shim_log("U done fd=%d: %u bytes, net %u ms, tls %u ms, span %u ms", s->fd,
+                 s->in_plain, s->us_net / 1000,
+                 s->us_read > s->us_net ? (s->us_read - s->us_net) / 1000 : 0,
+                 (s->t_last - s->t_start) / 1000);
+    s->in_plain = s->in_net = s->us_net = s->us_read = 0;
+}
+
+static void end_header(shim_ssl *s)
+{
+    log_transfer(s);
+    if (s->hdr_len > 0 && !s->hdr_done)
+        shim_log("U headers unfinished after %d bytes fd=%d", s->hdr_len, s->fd);
+    s->hdr_len = s->hdr_done = 0;
+    s->hdr_tail = 0;
+}
+
 static int do_read(void *arg)
 {
     io_args *a = arg;
+    unsigned int t0 = sceKernelGetSystemTimeLow();
     int r = wolfSSL_read(a->s->wssl, a->buf, a->len);
+    unsigned int t1 = sceKernelGetSystemTimeLow();
+
+    a->s->us_read += t1 - t0;
     if (r > 0) {
+        a->s->in_plain += r;
+        a->s->t_last = t1;
         a->s->err = E_NONE;
+        count_header(a->s, a->buf, r);
         return r;
     }
     a->s->err = map_error(a->s, r);
+    if (!a->s->hdr_done)
+        shim_log("U read ret=%d code=%d after %d header bytes fd=%d",
+                 r, a->s->err, a->s->hdr_len, a->s->fd);
     return a->s->err == E_ZERO ? 0 : -1;
 }
 
@@ -332,6 +438,9 @@ static int do_write(void *arg)
     io_args *a = arg;
     int r = wolfSSL_write(a->s->wssl, a->buf, a->len);
     if (r > 0) {
+        end_header(a->s);       /* the next read starts a new response */
+        a->s->t_start = sceKernelGetSystemTimeLow();
+        a->s->us_net = 0;       /* sending is not part of it */
         a->s->err = E_NONE;
         return r;
     }
@@ -342,26 +451,51 @@ static int do_write(void *arg)
 static int io_call(shim_ssl *s, int (*fn)(void *), void *buf, int len)
 {
     io_args a = { s, buf, len };
-    int r, low;
+    int r;
 
     if (s == NULL || s->magic != SSL_MAGIC || !s->up ||
         sceKernelWaitSema(s->lock, 1, NULL) < 0)
         return -1;
     r = worker_run(&s->io, fn, &a);
-    low = sceKernelGetThreadStackFreeSize(s->io.thread);
-    if (low >= 0 && low < g_low - 512) {
-        g_low = low;
-        shim_log("U io stack free %d/%d", low, IO_STACK);
+    sceKernelSignalSema(s->lock, 1);
+    return r;
+}
+
+/* Small reads are served from rbuf on the caller's thread, with no wolfSSL call
+ * there. Going to the I/O thread for every byte made header parsing crawl. */
+static int sh_SSL_read(shim_ssl *s, void *buf, int len)
+{
+    int r = -1;
+
+    TRACE();
+    if (s == NULL || s->magic != SSL_MAGIC || !s->up || len <= 0 ||
+        sceKernelWaitSema(s->lock, 1, NULL) < 0)
+        return -1;
+    if (s->rpos == s->rlen) {
+        if (s->rbuf == NULL && len < RBUF)
+            s->rbuf = nftls_malloc(RBUF);
+        if (s->rbuf != NULL && len < RBUF) {
+            io_args a = { s, s->rbuf, RBUF };
+            r = worker_run(&s->io, do_read, &a);    /* returns what has arrived */
+            s->rpos = 0;
+            s->rlen = r > 0 ? r : 0;
+        } else {                                    /* big read, or no memory */
+            io_args a = { s, buf, len };
+            r = worker_run(&s->io, do_read, &a);
+        }
+    }
+    if (s->rpos < s->rlen) {
+        r = s->rlen - s->rpos;
+        if (r > len)
+            r = len;
+        memcpy(buf, s->rbuf + s->rpos, r);
+        s->rpos += r;
+        s->err = E_NONE;
     }
     sceKernelSignalSema(s->lock, 1);
     return r;
 }
 
-static int sh_SSL_read(shim_ssl *s, void *buf, int len)
-{
-    TRACE();
-    return io_call(s, do_read, buf, len);
-}
 static int sh_SSL_write(shim_ssl *s, void *buf, int len)
 {
     TRACE();
@@ -466,15 +600,20 @@ static void destroy(shim_ssl *s)
 
     sceKernelWaitSema(s->lock, 1, NULL);        /* let a running call finish */
     worker_stop(&s->io);
+    end_header(s);
     sceKernelDeleteSema(s->lock);
-    if (s->wssl)
+    if (s->wssl && sceKernelWaitSema(g_hs_lock, 1, NULL) >= 0) {
         wolfSSL_free(s->wssl);
-    if (s->wctx)
-        wolfSSL_CTX_free(s->wctx);
+        /* drop cached intermediates; only succeeds once no SSL is left */
+        if (g_wctx != NULL)
+            wolfSSL_CTX_UnloadIntermediateCerts(g_wctx);
+        sceKernelSignalSema(g_hs_lock, 1);
+    }
     for (i = 0; i < MAX_CONN; i++)
         if (g_conn[i] == s)
             g_conn[i] = NULL;
     s->magic = 0;
+    nftls_free(s->rbuf);
     nftls_free(s);
 }
 
@@ -597,9 +736,15 @@ void shim_exit(void)
     int i;
 
     for (i = 0; i < MAX_CONN; i++)
-        if (g_conn[i] != NULL)
+        if (g_conn[i] != NULL) {
             worker_stop(&g_conn[i]->io);
+            log_transfer(g_conn[i]);
+        }
     worker_stop(&g_hs);
+    if (g_wctx != NULL) {
+        wolfSSL_CTX_free(g_wctx);
+        g_wctx = NULL;
+    }
     sceKernelDeleteSema(g_hs_lock);
 }
 
