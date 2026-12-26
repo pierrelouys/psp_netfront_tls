@@ -4,6 +4,12 @@ Scope: TLS for NetFront on the PSP, plus the two small fixes already in
 (libhttp header limit, encrypted-page dialogs, search provider). Page speed, out-of-memory pages,
 gzip and disk cache are set aside.
 
+## RSS over HTTPS (first)
+- On the PSP: add an https feed, open it, refresh it, leave and re-enter RSS
+  Channel, then open the browser. Also check an http feed still works.
+- If it fails, send `nftls.log` and the exact message.
+- Adding a feed from the browser and downloading enclosures are unchecked.
+
 ## 0. Release build and search leftovers
 - `bash build.sh release`: builds, loads, browses, and writes no `nftls.log`.
 - Search: non-English words, `&` and `#`, search again from the history, and a

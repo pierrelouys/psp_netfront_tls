@@ -7,7 +7,7 @@ State as of 2026-12-26. Open work and how to do it: TODO.md.
 - Browser only is fine. First goal (TLS 1.3 working) is met.
 - English replies. Do not use the memory tool. Compile host tools only, nothing
   for PSP. Use `nproc` (or equivalent) for make.
-- Output zip: `pspnetfronttls_<timestamp>.zip` containing `pspnetfronttls/`,
+- Output zip: `psp_netfront_tls_<timestamp>.zip` containing `psp_netfront_tls/`,
   with everything needed to resume.
 - If a file is missing, ask for it first. Keep these docs current.
 
@@ -90,6 +90,21 @@ PC test: `tools/searchtest/run.py ref/enc/htmlviewer_plugin.prx` (passes).
 Risks: the XMB search may build its URL before the 50 ms poll has patched the
 plugin (fix: module start handler, CFW-specific); whether the query bytes are
 UTF-8 is unverified (`sub_09B04` percent-encodes byte by byte).
+
+## RSS Channel HTTPS: built, not yet run on a PSP
+Symptom: RSS channels showed "this feature does not support SSL communication"
+with the plugin on. Chain, from static analysis: `launcher_plugin` starts only
+the HTTP service (system_plugin +260, stop +264), so `sceHttpsInit` never runs
+and libssl is not loaded; libhttp then fails https with 80431079 (flag at
+libhttp 0x1B804), `file_parser_base` turns that into 80109232, and `rss_browser`
+shows `msgshare_error_sslcomm`. `patch_rss` (kernel/main.c, common/rssssl.h)
+points the launcher's 4 calls at the HTTPS service (+272, +276). The kernel
+plugin then patches libhttp as in the browser.
+
+Expected log: `rss https on`, `patched libhttp stubs`, `U up: TLSv1.x`.
+Open: free memory in that context for the shim and roots (a load failure shows
+as `shim load failed`); whether the feed parser copes with what servers send;
+`rss unchanged: unknown launcher` means another firmware.
 
 ## Other open observation
 In one run wrong.host and self-signed.badssl.com failed with -308 (socket error)

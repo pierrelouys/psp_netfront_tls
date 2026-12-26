@@ -9,6 +9,7 @@
  *    libhttp's response header limit.
  *  - browser UI: answer the encrypted-page dialogs (common/uiwarn.h).
  *  - viewer plugin: search with the address in search.txt (common/search.h).
+ *  - XMB launcher: start HTTPS for RSS Channel (common/rssssl.h).
  *
  * Polling is deliberate: it needs no CFW-specific API and it does not matter
  * in which order the modules are loaded.
@@ -22,6 +23,7 @@
 #include "nftls_abi.h"
 #include "uiwarn.h"
 #include "search.h"
+#include "rssssl.h"
 
 PSP_MODULE_INFO("nftls_kernel", 0x1006, 1, 0);
 PSP_NO_CREATE_MAIN_THREAD();
@@ -381,6 +383,49 @@ give_up:
     gave_up = m->text_addr;
 }
 
+/*
+ * Make RSS Channel start the HTTPS service (common/rssssl.h). A file named
+ * "nopatch" leaves it alone. m == NULL: unloaded.
+ */
+static void patch_rss(const SceModule *m)
+{
+    static unsigned int gave_up;            /* module we already logged about */
+    unsigned int text, i;
+    char path[160];
+    SceIoStat st;
+    int intr;
+
+    if (m == NULL) {
+        gave_up = 0;
+        return;
+    }
+    text = m->text_addr;
+    if (gave_up == text || m->text_size < RSS_END)
+        return;
+    if (*(const unsigned int *)(text + rss_patch[0].off) == RSS_LW(rss_patch[0].https))
+        return;                                             /* patched */
+    snprintf(path, sizeof(path), "%snopatch", g_dir);
+    if (sceIoGetstat(path, &st) >= 0)
+        return;
+
+    for (i = 0; i < RSS_NPATCH; i++) {
+        const unsigned int *site = (const unsigned int *)(text + rss_patch[i].off);
+        if (site[0] != RSS_LW(rss_patch[i].http) || site[1] != RSS_CALL) {
+            klog("rss unchanged: unknown launcher", i, text);
+            gave_up = text;
+            return;
+        }
+    }
+
+    intr = sceKernelCpuSuspendIntr();
+    for (i = 0; i < RSS_NPATCH; i++)
+        *(unsigned int *)(text + rss_patch[i].off) = RSS_LW(rss_patch[i].https);
+    sceKernelDcacheWritebackInvalidateAll();
+    sceKernelIcacheClearAll();
+    sceKernelCpuResumeIntr(intr);
+    klog("rss https on", RSS_NPATCH, text);
+}
+
 static void patch(SceModule *http, SceModule *ssl)
 {
     SceLibraryStubTable *t = find_stubs(http, "sceSsl_lib");
@@ -457,6 +502,7 @@ static int patch_thread(SceSize args, void *argp)
         if (ui != NULL)
             patch_ui(ui);
         patch_search(find_module("htmlviewer_plugin_module"));
+        patch_rss(find_module("launcher_plugin_module"));
         if (http != NULL && ssl != NULL)
             patch(http, ssl);
         else if (http == NULL && g_shim >= 0)

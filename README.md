@@ -4,6 +4,8 @@ TLS 1.3 for the PSP’s built-in Internet Browser (NetFront).
 
 The stock browser stops at TLS 1.0, so most HTTPS sites refuse to talk to it. This plugin hands the browser’s TLS connections to [wolfSSL](https://www.wolfssl.com/) (TLS 1.2 and 1.3, with SNI). It patches memory only and never writes to flash.
 
+It also lets the XMB’s RSS Channel open HTTPS feeds (new, not yet tried on a PSP).
+
 It also makes two related changes to the browser:
 
 - **No more encrypted-page questions.** The “You are about to move / return / be redirected…” dialogs are answered “Yes” for you.
