@@ -11,6 +11,9 @@ It also makes two related changes to the browser:
 - **No more encrypted-page questions.** The “You are about to move / return / be redirected…” dialogs are answered “Yes” for you.
 - **Longer response headers.** The stock limit of 5,000 bytes is too small for sites such as Wikipedia and x.com, so it is raised to 12 KB.
 
+> [!IMPORTANT]
+> **Set your PSP’s date and time correctly before using the plugin.** Otherwise TLS certificate checking fails. If the clock is wrong, certificates look expired or not yet valid, so the browser shows only its generic SSL error.
+
 ![The PSPDEV home page on a PSP-1000](docs/img/pspdev.jpg)
 
 > **Certificate checking is new and only partly tested.** The plugin verifies the certificate chain, dates and host name. On a PSP-1000 an expired certificate was refused; the wrong-host and self-signed cases have so far been tested only on a PC. Revocation is not checked, and NetFront itself is old and unpatched. Don’t use it for banking or important passwords.
@@ -48,9 +51,11 @@ This works over HTTPS with the plugin: on a PSP-1000 the showcase site’s XPD i
 
 ## Status
 
-Early, and **tested only on a PSP-1000**. Reports from other models are welcome.
+Early, and **tested mainly on a PSP-1000**. One user has reported that it works on a PSP-3000. Reports from other models are welcome!
 
 ### Browser
+
+These results are from a PSP-1000.
 
 | Site | Result |
 | --- | --- |
